@@ -1,0 +1,10 @@
+/地图数据/
+/AppIcon.ico
+*.exe
+*.exe.*
+*.pdb
+*.zip
+*.sqlite3
+*.sqlite3-*
+progress.json
+map-tools.json
