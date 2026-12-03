@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Drawing;
 using System.IO;
+using System.IO.Compression;
 using System.Linq;
 using System.Reflection;
 using System.Runtime.InteropServices;
@@ -24,32 +25,46 @@ namespace StarbondMap
                 Tuple.Create("实际帧位移、变速折返、越界重定位与锚点", (Action)CheckMotion),
                 Tuple.Create("小地图受背景光影与青蓝提示干扰时的地形重定位", (Action)CheckTerrainContrast),
                 Tuple.Create("不同显示 DPI 下的地图瓦片像素对齐", (Action)CheckOverviewTiles),
+                Tuple.Create("细节瓦片失败分类、重试上限与重返视野恢复", (Action)TileRetryRegression.Check),
                 Tuple.Create("传送锚点圆外相似画面的排除", (Action)CheckAnchorBoundary),
                 Tuple.Create("自动识别命名传送落点与歧义排除", (Action)CheckAutomaticAnchor),
                 Tuple.Create("默认视野与小地图等宽", (Action)CheckMinimapScale),
                 Tuple.Create("跟随平滑过渡和传送直接定位", (Action)CheckSmoothFollow),
                 Tuple.Create("传送图案与普通小点的显示和选中", (Action)CheckPointIcons),
+                Tuple.Create("同版阅读物和固定宝箱的覆盖、筛选与选中", (Action)CheckReferencePoints),
                 Tuple.Create("角色三角朝向和颜色信号缺失", (Action)CheckPlayerHeading),
-                Tuple.Create("图标样本、出视野、连续消失及中断", (Action)CheckDisappearance),
-                Tuple.Create("静止画面确认完成并隐藏原标点", (Action)CheckRepeatedEncounter),
+                Tuple.Create("小地图亮环微调、尺寸归一与固定截取回退", (Action)CheckMinimapCrop),
+                Tuple.Create("图标样本、缺失、出视野和旋转", (Action)CheckIconObservation),
+                Tuple.Create("静止画面长期缺少图标时保留本机标记", (Action)CheckRepeatedEncounter),
                 Tuple.Create("短失配恢复、快速采样与定位历史", (Action)CheckTrackingCadence),
                 Tuple.Create("短时中断后优先在当前位置附近重找", (Action)CheckNearbyReacquisition),
                 Tuple.Create("加载页识别、暂停匹配与等待新小地图", (Action)CheckLoadingScreen),
-                Tuple.Create("小地图图标同步、真实消失、重配准与撤销", (Action)CheckAutomaticEncounter),
+                Tuple.Create("从未看见、远处或定位中断时保留未完成标记", (Action)CheckAutomaticEncounter),
+                Tuple.Create("星律小圈专属，其他奇遇按普通范围确认图标消失", (Action)CheckNearbyEncounterDisappearance),
                 Tuple.Create("星律轮廓与相似地形区分", (Action)CheckAstraxiomOutline),
+                Tuple.Create("星律超出图标显示距离时继续显示与指引", (Action)CheckAstraxiomVisibility),
                 Tuple.Create("挑战完成绿勾、地形排除和撤销", (Action)CheckChallengeMarks),
                 Tuple.Create("独立存档、按地图合并、重开、撤销及版本拒绝", (Action)CheckProgress),
-                Tuple.Create("地图手动完成奇遇、隐藏点选择、保存和撤销", (Action)CheckManualEncounterCompletion),
+                Tuple.Create("旧自动完成逐项恢复、别名与保存失败", (Action)CheckSavedAutomaticRecovery),
+                Tuple.Create("地图手动完成奇遇、旧隐藏点恢复、保存和撤销", (Action)CheckManualEncounterCompletion),
+                Tuple.Create("奇遇与收集、手选与指引完成、共享快捷键和点位图片", (Action)CheckEncounterWorkspace),
                 Tuple.Create("采集超时、跨会话丢弃及窗口切换", (Action)CheckCaptureQueue),
                 Tuple.Create("主动选择功能前不采集小地图", (Action)CheckCaptureOptIn),
                 Tuple.Create("打开奇遇和奇波时仅居中一次", (Action)CheckOpeningLocation),
                 Tuple.Create("地区图鉴、精确刷新点及扫描状态", (Action)CheckChipoGuideData),
                 Tuple.Create("完整奇波头像图集和地图标点绘制", (Action)CheckChipoPortraits),
                 Tuple.Create("奇波子区的 Wiki 名单、筛选和地图指引", (Action)CheckChipoSubregions),
+                Tuple.Create("图鉴与星结、收藏与刷新点的入口、共享路线和撤销", (Action)CheckChipoCaptureRoute),
                 Tuple.Create("最近未完成、空中筛选和本机工具存档", (Action)CheckMapGuides),
                 Tuple.Create("子区轮廓、实际进度分组与最近未完成指引", (Action)CheckEncounterAreas),
                 Tuple.Create("账号读取、独立图鉴扫描入口与结果保存", (Action)CheckInformation),
                 Tuple.Create("图鉴编号和奖励语境、点击坐标与扫描存档", (Action)CheckNativeCatalog),
+                Tuple.Create("卡带末卡漏识别可补读，中途停滞仍保留有效图鉴", (Action)CheckCatalogTailRecovery),
+                Tuple.Create("图鉴输入短暂遮挡、持续遮挡和主动停止", (Action)CheckAccountInputRetry),
+                Tuple.Create("实时星结次数去重、会话隔离、存档与扫描校正", (Action)CheckLiveRewards),
+                Tuple.Create("部分扫描逐物种校正、取消与多账号恢复", (Action)CatalogProgressRegression.Check),
+                Tuple.Create("定向补扫仅更新漏项、核对账号并保留既有进度", (Action)CatalogProgressRegression.CheckSupplement),
+                Tuple.Create("野外奖励提示的准确物种、奖励行和双帧确认", (Action)CheckFieldRewardNotice),
                 Tuple.Create("双向最小化恢复、延迟确认与快速反转", (Action)CheckWindowPair),
                 Tuple.Create("原生窗口框、停靠分区及无遮罩点位", (Action)CheckLayout),
                 Tuple.Create("寻找功能显示地图和手动校准临时显示", (Action)CheckMapVisibility),
@@ -62,6 +77,182 @@ namespace StarbondMap
             }
             File.WriteAllText(report, result.ToString(), new UTF8Encoding(true));
             return failures == 0 ? 0 : 1;
+        }
+
+        private static void CheckAccountInputRetry()
+        {
+            Task.Run(async () =>
+            {
+                int attempts = 0;
+                await MainWindow.RetryAccountInput(() =>
+                {
+                    if (++attempts < 3) throw new AccountPointOccludedException();
+                }, CancellationToken.None);
+                Require(attempts == 3, "短暂遮挡消失后应只发送一次有效操作");
+                attempts = 0;
+                try
+                {
+                    await MainWindow.RetryAccountInput(() => { attempts++; throw new AccountPointOccludedException(); },
+                        CancellationToken.None);
+                    Require(false, "持续遮挡应停止");
+                }
+                catch (AccountPointOccludedException) { Require(attempts == 4, "等待次数必须有限"); }
+                attempts = 0;
+                using (var stop = new CancellationTokenSource())
+                {
+                    try
+                    {
+                        await MainWindow.RetryAccountInput(() =>
+                        {
+                            attempts++;
+                            stop.Cancel();
+                            throw new AccountPointOccludedException();
+                        }, stop.Token);
+                        Require(false, "等待期间应可停止");
+                    }
+                    catch (OperationCanceledException) { Require(attempts == 1, "取消后不得重发输入"); }
+                }
+                attempts = 0;
+                try
+                {
+                    await MainWindow.RetryAccountInput(() => { attempts++; throw new InvalidOperationException("失去焦点"); },
+                        CancellationToken.None);
+                    Require(false, "失焦应立即停止");
+                }
+                catch (InvalidOperationException error) { Require(error.Message == "失去焦点" && attempts == 1, "普通错误不得重试"); }
+            }).GetAwaiter().GetResult();
+        }
+
+        private static void CheckCatalogTailRecovery()
+        {
+            ChipoSpecies[] catalog = WikiClient.LoadChipoCatalog(CancellationToken.None);
+            var confirmed = catalog.Where(entry => entry.Number != "107" && entry.Number != "200A")
+                .ToDictionary(entry => entry.Id, entry => ScannerProgress.Create(entry, "undiscovered", null), StringComparer.Ordinal);
+            int last = catalog.Length - 1;
+            Require(catalog[last].Number == "200A" && catalog[last - 1].Number == "200" &&
+                MainWindow.CanRetryCatalogTail(catalog, last - 1, confirmed) &&
+                !MainWindow.CanRetryCatalogTail(catalog, last - 2, confirmed) &&
+                !MainWindow.CanRetryCatalogTail(catalog, last, confirmed),
+                "213 条已确认时只允许在倒数第二个编号停滞后进入末卡补读");
+            confirmed.Remove(catalog[last - 1].Id);
+            Require(!MainWindow.CanRetryCatalogTail(catalog, last - 1, confirmed),
+                "未确认倒数第二张的读数时不能采用近末尾回退");
+        }
+
+        private static void CheckFieldRewardNotice()
+        {
+            ChipoSpecies[] catalog = WikiClient.LoadChipoCatalog(CancellationToken.None);
+            ChipoSpecies species = catalog.First(entry => entry.RewardGoal == 5 &&
+                catalog.Count(other => other.Name == entry.Name) == 1);
+            var name = new ScreenText.RewardTextLine(species.Name, new RectangleF(200, 100, 80, 15));
+            var far = new ScreenText.RewardTextLine(species.Name, new RectangleF(700, 100, 80, 15));
+            var progress = new ScreenText.RewardTextLine("奇波星结进度 ２／５ ＋５０", new RectangleF(180, 123, 190, 16));
+            var preview = new ScreenText.RewardTextLine("奇波星结进度 2/5", progress.Bounds);
+            var adjacentBonus = new ScreenText.RewardTextLine("＋50", new RectangleF(373, 123, 40, 16));
+            var remoteBonus = new ScreenText.RewardTextLine("＋50", new RectangleF(720, 123, 40, 16));
+            var outOfRange = new ScreenText.RewardTextLine("奇波星结进度 6/5 +50", progress.Bounds);
+            var failure = new ScreenText.RewardTextLine("星结失败", new RectangleF(220, 150, 100, 16));
+            ChipoRewardNotice notice = ScreenText.ParseFieldReward(new[] { name, progress }, catalog);
+            Require(notice != null && notice.Species == species && notice.Remaining == 3 &&
+                ScreenText.ParseFieldReward(new[] { name, preview, adjacentBonus }, catalog).Remaining == 3 &&
+                ScreenText.ParseFieldReward(new[] { name, preview, remoteBonus }, catalog) == null &&
+                ScreenText.ParseFieldReward(new[] { far, progress }, catalog) == null &&
+                ScreenText.ParseFieldReward(new[] { name }, catalog) == null &&
+                ScreenText.ParseFieldReward(new[] { name, preview }, catalog) == null &&
+                ScreenText.ParseFieldReward(new[] { name, outOfRange }, catalog) == null &&
+                ScreenText.ParseFieldReward(new[] { name, progress, failure }, catalog) == null,
+                "只有空间相邻的准确名称和明确到账进度可以确认");
+            ChipoSpecies recordedSpecies = catalog.Single(entry => entry.Name == "雷灵仔");
+            const string capturedProgress = "奇 波 星 结 进 度 4 ／ 5";
+            ChipoRewardNotice recorded = ScreenText.ParseFieldRewardLayout(
+                new[] { "Lv 23 雷 灵 仔" }, capturedProgress, "+ 50", catalog);
+            Require(recorded != null && recorded.Species == recordedSpecies && recorded.Remaining == 1 &&
+                ScreenText.ParseFieldRewardLayout(new[] { "Lv.23 雷仔" }, capturedProgress, "+50", catalog) == null &&
+                ScreenText.ParseFieldRewardLayout(new[] { "Lv.23 雷灵仔" }, capturedProgress, "", catalog) == null &&
+                ScreenText.ParseFieldRewardLayout(new[] { "Lv.23 雷灵仔" }, "", "+50", catalog) == null,
+                "录像布局须拆读等级、精确物种、进度和到账奖励，缺项保持未确认");
+            var next = new ChipoRewardNotice(species, 2);
+            var different = new ChipoRewardNotice(recordedSpecies == species ?
+                catalog.First(entry => entry.RewardGoal == 5 && entry != species) : recordedSpecies, 0);
+            var gate = new ChipoRewardNoticeGate();
+            Require(!gate.Observe(notice) && !gate.Observe(notice) &&
+                !gate.Observe(null) && !gate.Observe(null, hasProgress: true) &&
+                !gate.Observe(notice) && !gate.Observe(notice) &&
+                !gate.Observe(null) && !gate.Observe(null) &&
+                !gate.Observe(notice) && gate.Observe(notice) && !gate.Observe(notice) &&
+                !gate.Observe(next) && gate.Observe(next) && !gate.Observe(next) &&
+                !gate.Observe(notice) && !gate.Observe(notice) &&
+                !gate.Observe(different) && gate.Observe(different) && !gate.Observe(different),
+                "旧提示和单帧不得计数，连续显示两个不同的确切到账时可以立刻确认第二笔");
+            ChipoRewardNotice completed = ScreenText.ParseFieldRewardLayout(
+                new[] { "Lv 23 雷 灵 仔" }, "奇波星结进度5/5", "+ 50", catalog);
+            Require(completed != null && completed.Remaining == 0 && completed.Species == recordedSpecies,
+                "最后一次到账应解析为剩零次");
+        }
+
+        private static void CheckLiveRewards()
+        {
+            ChipoSpecies species = WikiClient.LoadChipoCatalog(CancellationToken.None).First(entry => entry.RewardGoal == 5);
+            string folder = Path.Combine(Path.GetTempPath(), "starbond-live-rewards-" + Guid.NewGuid().ToString("N"));
+            string path = Path.Combine(folder, "map-tools.json"), scan = Path.Combine(folder, "scan.sqlite3");
+            var state = new MapToolState(path);
+            try
+            {
+                Guid session = state.BeginLiveRewardSession();
+                Require(!state.TryRecordLiveReward(session, species, null) &&
+                    !state.TryRecordLiveReward(session, species, -1) &&
+                    !state.TryRecordLiveReward(session, species, 5) &&
+                    !state.TryRecordLiveReward(Guid.Empty, species, 1),
+                    "自动计数也必须拒绝未知次数、无扣减进度和无会话的结果");
+                Require(state.TryRecordLiveReward(session, species, 3) &&
+                    state.LiveRewardProgress(session, species).Remaining == 3 &&
+                    !state.TryRecordLiveReward(session, species, 3) &&
+                    !state.TryRecordLiveReward(session, species, 4),
+                    "无扫描也可接收明确的倒计数，旧读数不得覆盖");
+                var reopened = new MapToolState(path);
+                reopened.Load();
+                Require(reopened.LiveRewardProgress(session, species) == null,
+                    "重开后不得把持久化的计数当成当前游戏账号的读数");
+                state.SetCaught(species.Id, 2);
+                Require(state.TryRecordLiveReward(session, species, 0) &&
+                    state.LiveRewardProgress(session, species).Status == "completed" &&
+                    state.Caught(species.Id) == 2, "已确认的绝对进度应校正漏读，同时保留手动记录");
+                ScannerProgress.WriteNew(scan, new[] { species }, new Dictionary<string, ScannedChipo>
+                    { { species.Id, ScannerProgress.Create(species, "remaining", 1) } });
+                using (File.Open(path, FileMode.Open, FileAccess.Read, FileShare.Read))
+                {
+                    bool failed = false;
+                    try { state.SetScannerPath(scan); }
+                    catch (IOException) { failed = true; }
+                    Require(failed && state.ScannerPath == null && state.LiveRewardProgress(session, species).Remaining == 0,
+                        "扫描路径写入失败应保留实时进度");
+                }
+                state.SetScannerPath(scan);
+                Require(state.LiveRewardProgress(session, species) == null &&
+                    !state.TryRecordLiveReward(session, species, 0) &&
+                    ScannerProgress.Read(state.ScannerPath, new[] { species })[species.Id].Remaining == 1,
+                    "新扫描应以游戏读数为准，延迟回调不能影响结果");
+                Guid fresh = state.BeginLiveRewardSession();
+                Require(state.TryRecordLiveReward(fresh, species, 0), "扫描结束后应能开始新的自动计数会话");
+                state.EndLiveRewardSession();
+                string firstAccount = new string('A', 64), secondAccount = new string('B', 64);
+                Guid otherAccount = state.BeginLiveRewardSession(firstAccount);
+                Require(state.LiveRewardProgress(otherAccount, species) == null &&
+                    !state.TryRecordLiveReward(fresh, species, 0) &&
+                    state.TryRecordLiveReward(otherAccount, species, 4) &&
+                    state.LiveRewardProgress(otherAccount, species).Remaining == 4,
+                    "新的游戏会话不得继承旧账号的实时计数");
+                var keyed = new MapToolState(path);
+                keyed.Load();
+                Require(keyed.HasUnverifiedLiveReward(species.Id) &&
+                    keyed.LiveRewardProgress(keyed.BeginLiveRewardSession(secondAccount), species) == null &&
+                    !keyed.HasUnverifiedLiveReward(species.Id), "确认另一个账号后不应透露上一账号的物种记录");
+                Guid same = keyed.BeginLiveRewardSession(firstAccount);
+                Require(same != otherAccount && keyed.LiveRewardProgress(same, species).Remaining == 4 &&
+                    !keyed.HasUnverifiedLiveReward(species.Id) && !keyed.TryRecordLiveReward(otherAccount, species, 3),
+                    "同账号重开应恢复存档，同时拒绝上一会话的延迟回调");
+            }
+            finally { if (Directory.Exists(folder)) Directory.Delete(folder, true); }
         }
 
         private static void CheckAutomaticAnchor()
@@ -128,6 +319,123 @@ namespace StarbondMap
                 atlas.SetExpanded(false);
                 atlas.Width = dockedWidth;
                 Require(Math.Abs((double)zoom.GetValue(atlas) - expected) < .0001, "返回并排应恢复默认视野");
+            }
+        }
+
+        private static void CheckReferencePoints()
+        {
+            var expected = new Dictionary<string, int[]>
+            {
+                { "tc-100000", new[] { 9, 66 } },
+                { "tc-101000", new[] { 31, 9 } },
+                { "tc-200000", new[] { 2, 8 } }
+            };
+            foreach (MapDefinition map in WikiClient.LoadCatalog(CancellationToken.None))
+            {
+                WikiPoint[] points = WikiClient.LoadPoints(map, CancellationToken.None);
+                WikiPoint[] references = points.Where(point => point.IsReferencePoint).ToArray();
+                Require(references.Count(point => point.Icon == WikiFeature.Reading) == expected[map.Id][0] &&
+                    references.Count(point => point.Icon == WikiFeature.FixedChest) == expected[map.Id][1] &&
+                    references.Select(point => point.Id).Distinct().Count() == references.Length,
+                    map.Name + "应保留已核对的点位数量和唯一 ID");
+                Require(references.All(point => point.Feature == WikiFeature.None && point.EncounterKind == point.Icon),
+                    "书籍和宝箱应能手动跟踪，并避免进入仅识别小地图奇遇的流程");
+            }
+
+            MapDefinition valley = WikiClient.LoadCatalog(CancellationToken.None).First(map => map.Id == "tc-100000");
+            WikiPoint[] valleyPoints = WikiClient.LoadPoints(valley, CancellationToken.None);
+            WikiPoint book = valleyPoints.Single(point => point.Id == "worldmap_100.json:903211");
+            WikiPoint chest = valleyPoints.Single(point => point.Id == "worldmap_100.json:400358");
+            Require(valleyPoints.Single(point => point.Id == "worldmap_100.json:2610107").Icon == WikiFeature.FixedChest &&
+                valleyPoints.Single(point => point.Id == "worldmap_100.json:2200025").Icon != WikiFeature.FixedChest,
+                "应按核对过的 ID 纳入 Wiki 误分的金质宝箱，并排除未获确认的一般宝箱");
+            using (var window = new MainWindow(Path.Combine(Path.GetTempPath(), "test-placeholder-unused.json")))
+            {
+                const BindingFlags instance = BindingFlags.Instance | BindingFlags.NonPublic;
+                var atlas = (AtlasView)MainField("atlas").GetValue(window);
+                var chests = (CheckBox)MainField("showFixedChests").GetValue(window);
+                var selection = (Label)MainField("mapSelection").GetValue(window);
+                MainField("currentMap").SetValue(window, valley);
+                MainField("points").SetValue(window, new[] { book, chest });
+                MainField("referencePoints").SetValue(window, new[] { book, chest });
+                MainField("storeReady").SetValue(window, true);
+                atlas.Size = new Size(600, 600);
+                atlas.SetMap(valley, CancellationToken.None);
+                atlas.Points = new[] { book, chest };
+                atlas.ShowWikiPoints = true;
+                Require(atlas.NearestPoint(book.Location) == null && atlas.NearestPoint(chest.Location) == null,
+                    "Wiki 点位开关不应打开独立图层");
+                atlas.ShowReading = true;
+                Require(atlas.NearestPoint(book.Location) == book && atlas.NearestPoint(chest.Location) == null,
+                    "仅阅读物可见时应只可选中书本");
+                atlas.ShowReading = false;
+                atlas.ShowFixedChests = true;
+                atlas.Completed.Add(chest.Id);
+                Require(atlas.NearestPoint(chest.Location) == chest && atlas.NearestPoint(book.Location) == null &&
+                    atlas.NearestPoint(chest.Location, encounterOnly: true) == null && !atlas.IsCompleted(chest),
+                    "固定宝箱应可选中，并与奇遇选点和完成状态隔离");
+
+                typeof(MainWindow).GetMethod("SelectSection", instance).Invoke(window,
+                    new[] { Enum.Parse(MainField("section").FieldType, "Map") });
+                chests.Checked = true;
+                typeof(MainWindow).GetMethod("PickMap", instance).Invoke(window, new object[] { chest.Location });
+                Require(atlas.Selected == chest && selection.Text.Contains(chest.ToString()),
+                    "在地图页选中箱子后应显示名称和坐标");
+                chests.Checked = false;
+                Require(atlas.Selected == null && selection.Text.Length == 0,
+                    "关闭图层应同时清除标记选中状态和名称");
+
+                typeof(MainWindow).GetMethod("SelectSection", instance).Invoke(window,
+                    new[] { Enum.Parse(MainField("section").FieldType, "Encounter") });
+                var encounterChests = (CheckBox)MainField("encounterFixedChests").GetValue(window);
+                var encounterBooks = (CheckBox)MainField("encounterReading").GetValue(window);
+                var targetLabel = (Label)MainField("atlasTarget").GetValue(window);
+                Require(encounterChests is EncounterFilterTile && encounterBooks is EncounterFilterTile &&
+                    encounterChests.Parent.Name == "encounterFilterTiles" && encounterBooks.Parent == encounterChests.Parent,
+                    "宝箱与书籍应与乌咪使用同一行的筛选卡");
+                encounterChests.Checked = true;
+                encounterBooks.Checked = true;
+                var at = chest.Location;
+                atlas.SetHighlightedArea(new ExplorationArea(1, "宝箱测试子区", new[] {
+                    new PointF(at.X - 20, at.Y - 20), new PointF(at.X + 20, at.Y - 20),
+                    new PointF(at.X + 20, at.Y + 20), new PointF(at.X - 20, at.Y + 20)
+                }), true);
+                Require(chests.Checked && atlas.PointShown(chest) && !atlas.PointShown(book),
+                    "两页应同步勾选，子区范围应限制可见参考点位");
+                typeof(MainWindow).GetMethod("PickMap", instance).Invoke(window, new object[] { chest.Location });
+                Require(atlas.Selected == chest && targetLabel.Text == chest.ToString() &&
+                    (bool)MainField("mapCompletionSelection").GetValue(window),
+                    "从寻找奇遇选中宝箱应显示位置并启用手动完成");
+                MethodInfo toggleRegister = typeof(MainWindow).GetMethod("ToggleRegister", instance);
+                toggleRegister.Invoke(window, null);
+                Require(!atlas.PointShown(chest) && atlas.Selected == null,
+                    "登记奇遇期间应暂时隐藏宝箱并清除原有选中状态");
+                toggleRegister.Invoke(window, null);
+                Require(encounterChests.Checked && atlas.PointShown(chest), "退出登记后应恢复已开启的宝箱图层");
+                typeof(MainWindow).GetMethod("PickMap", instance).Invoke(window, new object[] { chest.Location });
+                encounterChests.Checked = false;
+                Require(!chests.Checked && atlas.Selected == null && targetLabel.Text != chest.ToString(),
+                    "从寻找奇遇关闭图层也应清除选中状态");
+                encounterChests.Checked = true;
+                atlas.ManuallyCompleted.Add(chest.Id);
+                MainField("waitingForEncounterArea").SetValue(window, false);
+                typeof(MainWindow).GetMethod("ShowEncounterAreaProgress", instance).Invoke(window,
+                    new object[] { new[] { book, chest } });
+                Require(!atlas.PointShown(chest) && ((EncounterFilterTile)encounterChests).CountText == "1/1" &&
+                    ((EncounterFilterTile)encounterBooks).CountText == "0/1", "两类卡片应独立显示完成数及总数");
+
+                MethodInfo paint = typeof(AtlasView).GetMethod("PaintPin", instance);
+                using (var picture = new Bitmap(80, 40))
+                {
+                    using (Graphics graphics = Graphics.FromImage(picture))
+                    {
+                        paint.Invoke(atlas, new object[] { graphics, WikiFeature.Reading, new PointF(20, 20), 28f });
+                        paint.Invoke(atlas, new object[] { graphics, WikiFeature.FixedChest, new PointF(60, 20), 28f });
+                    }
+                    Color readingBadge = picture.GetPixel(20, 10), chestBadge = picture.GetPixel(60, 10);
+                    Require(readingBadge.A == 255 && chestBadge.A == 255 && readingBadge != chestBadge,
+                        "书本和箱子应绘制出颜色不同的实体图标");
+                }
             }
         }
 
@@ -222,22 +530,42 @@ namespace StarbondMap
                 FieldInfo shown = typeof(AtlasView).GetField("displayedPlayer", flags);
                 Require(atlas.Player == next && (PointF)shown.GetValue(atlas) == before, "定位坐标应即时更新，画面从旧位置平滑过渡");
                 long start = (long)typeof(AtlasView).GetField("motionStarted", flags).GetValue(atlas);
-                typeof(AtlasView).GetMethod("AdvancePlayerMotion", flags).Invoke(atlas, new object[] { start + 48 });
+                typeof(AtlasView).GetMethod("AdvancePlayerMotion", flags).Invoke(atlas, new object[] { start + 55 });
                 Require(Similarity.Distance((PointF)shown.GetValue(atlas), new PointF(936, 952)) < 1, "跟随应画出两次定位之间的位置");
                 typeof(AtlasView).GetField("dragging", flags).SetValue(atlas, true);
-                typeof(AtlasView).GetMethod("AdvancePlayerMotion", flags).Invoke(atlas, new object[] { start + 95 });
+                typeof(AtlasView).GetMethod("AdvancePlayerMotion", flags).Invoke(atlas, new object[] { start + 110 });
                 typeof(AtlasView).GetMethod("OnMouseUp", flags).Invoke(atlas, new object[] { new MouseEventArgs(MouseButtons.Left, 1, 200, 200, 0) });
                 Require((PointF)typeof(AtlasView).GetField("center", flags).GetValue(atlas) == next, "点击期间完成过渡，松开鼠标后应恢复居中跟随");
                 var landing = new PointF(1700, 645);
                 atlas.Fix(landing, 2.273, true);
                 Require((PointF)shown.GetValue(atlas) == landing, "传送或重定位后的画面应直接跳到已验证的落点");
+
+                atlas.PlayerHeading = Math.PI - .10;
+                atlas.SetPlayerHeading(-Math.PI + .10, true);
+                long turnStart = (long)typeof(AtlasView).GetField("headingStarted", flags).GetValue(atlas);
+                MethodInfo advance = typeof(AtlasView).GetMethod("AdvancePlayerMotion", flags);
+                FieldInfo shownHeading = typeof(AtlasView).GetField("displayedHeading", flags);
+                advance.Invoke(atlas, new object[] { turnStart + 55 });
+                Require(Math.Abs((double)shownHeading.GetValue(atlas) - Math.PI) < .02, "跨角度边界时应沿最短方向平滑转动");
+                atlas.PlayerHeading = null;
+                Require(shownHeading.GetValue(atlas) == null, "明确失效时应立即清除显示的旧朝向");
+
+                MethodInfo pointsNearView = typeof(AtlasView).GetMethod("PointsNearView", flags);
+                var near = new WikiPoint("near", "近点", "teleport", new string[0], new PointF(300, 300));
+                var far = new WikiPoint("far", "远点", "teleport", new string[0], new PointF(1300, 1300));
+                atlas.Points = new[] { near, far };
+                var initial = (WikiPoint[])pointsNearView.Invoke(atlas, new object[] { new RectangleF(200, 200, 220, 220) });
+                var following = (WikiPoint[])pointsNearView.Invoke(atlas, new object[] { new RectangleF(220, 210, 220, 220) });
+                var panned = (WikiPoint[])pointsNearView.Invoke(atlas, new object[] { new RectangleF(1200, 1200, 220, 220) });
+                Require(initial.SequenceEqual(new[] { near }) && ReferenceEquals(initial, following) &&
+                    panned.SequenceEqual(new[] { far }), "微移视口应复用点位缓存，大幅平移时应读取新区域");
             }
         }
 
         private static void CheckPlayerHeading()
         {
             var shape = new[] { new PointF(12, 0), new PointF(-4, 6), new PointF(-1, 0), new PointF(-4, -6) };
-            foreach (double direction in new[] { 0, Math.PI / 2, Math.PI, -Math.PI / 2 })
+            foreach (double direction in Enumerable.Range(0, 8).Select(index => index * Math.PI / 4).Concat(new[] { -.03 }))
             using (var picture = new Bitmap(MiniFrame.Size, MiniFrame.Size, System.Drawing.Imaging.PixelFormat.Format24bppRgb))
             {
                 using (Graphics draw = Graphics.FromImage(picture))
@@ -248,11 +576,170 @@ namespace StarbondMap
                     draw.FillPolygon(gold, shape.Select(rotate.Apply).ToArray());
                 }
                 double? angle = PlayerGlyph.Measure(Pixels.ReadBgr(picture));
-                Require(angle.HasValue && Math.Abs(Math.IEEERemainder(angle.Value - direction, 2 * Math.PI)) < .30,
+                Require(angle.HasValue && Math.Abs(Math.IEEERemainder(angle.Value - direction, 2 * Math.PI)) < .14,
                     "原生图标的方向应跟随尖端");
             }
             Require(!PlayerGlyph.Measure(new byte[MiniFrame.Size * MiniFrame.Size * 3]).HasValue,
                 "画面没有可识别图标时不得推定方向");
+            using (var picture = new Bitmap(MiniFrame.Size, MiniFrame.Size, System.Drawing.Imaging.PixelFormat.Format24bppRgb))
+            using (Graphics draw = Graphics.FromImage(picture))
+            using (var gold = new SolidBrush(Color.FromArgb(244, 196, 95)))
+            {
+                draw.FillRectangle(gold, 86, 89, 17, 6);
+                Require(!PlayerGlyph.Measure(Pixels.ReadBgr(picture)).HasValue, "对称金块没有可区分的箭尖");
+                draw.Clear(Color.DarkSlateGray);
+                draw.FillRectangle(gold, 86, 90, 14, 5);
+                draw.FillRectangle(gold, 100, 92, 3, 1);
+                Require(!PlayerGlyph.Measure(Pixels.ReadBgr(picture)).HasValue, "单像素凸起不得被当作箭尖");
+            }
+
+            var fit = Similarity.At(2, Math.PI / 2, MiniFrame.Center, new PointF(240, 350));
+            Require(fit.MapHeading(0).HasValue && Math.Abs(fit.MapHeading(0).Value - Math.PI / 2) < .001 &&
+                !fit.MapHeading(null).HasValue, "底图旋转应修正已知角度并保留未知状态");
+
+            using (var atlas = new AtlasView())
+            using (var picture = new Bitmap(64, 64))
+            using (Graphics draw = Graphics.FromImage(picture))
+            using (var edge = new Pen(Color.Black))
+            {
+                MethodInfo paint = typeof(AtlasView).GetMethod("PaintPlayer", BindingFlags.Instance | BindingFlags.NonPublic);
+                object[] arguments = { draw, new PointF(32, 32), edge };
+                atlas.Current = true;
+                atlas.PlayerHeading = 0;
+                paint.Invoke(atlas, arguments);
+                Color arrowCenter = picture.GetPixel(32, 32);
+                Require(picture.GetPixel(45, 32).A > 0 && picture.GetPixel(32, 19).A == 0 &&
+                    arrowCenter.R > arrowCenter.G && arrowCenter.G > arrowCenter.B, "金色箭头应指向右方");
+                draw.Clear(Color.Transparent);
+                atlas.PlayerHeading = null;
+                paint.Invoke(atlas, arguments);
+                Require(picture.GetPixel(32, 32).A > 0 && picture.GetPixel(32, 19).A == 0, "朝向未知时显示圆点");
+            }
+
+            using (var window = new MainWindow(Path.Combine(Path.GetTempPath(), "starbond-heading-hold-test.json")))
+            {
+                var atlas = (AtlasView)MainField("atlas").GetValue(window);
+                MethodInfo update = typeof(MainWindow).GetMethod("UpdateTrackedHeading", BindingFlags.Instance | BindingFlags.NonPublic);
+                byte[] blank = new byte[MiniFrame.Size * MiniFrame.Size * 3];
+                atlas.PlayerHeading = .5;
+                MainField("lastHeadingTick").SetValue(window, 100L);
+                update.Invoke(window, new object[] { new MiniFrame(blank, 280), Similarity.Identity, true });
+                Require(atlas.PlayerHeading == .5, "位置可靠时短暂缺少朝向应保留箭头");
+                update.Invoke(window, new object[] { new MiniFrame(blank, 461), Similarity.Identity, true });
+                Require(!atlas.PlayerHeading.HasValue, "连续丢失朝向超过短暂保留时间后应显示圆点");
+                atlas.PlayerHeading = .5;
+                MainField("lastHeadingTick").SetValue(window, 500L);
+                update.Invoke(window, new object[] { new MiniFrame(blank, 550), Similarity.Identity, false });
+                Require(!atlas.PlayerHeading.HasValue, "重新定位时不可沿用上一处的朝向");
+            }
+        }
+
+        private static void CheckMinimapCrop()
+        {
+            foreach (int height in new[] { 720, 1080, 1440 })
+            {
+                var client = new Rectangle(13, 31, height * 16 / 9, height);
+                using (var picture = new Bitmap(client.Right, client.Bottom, System.Drawing.Imaging.PixelFormat.Format24bppRgb))
+                using (Graphics draw = Graphics.FromImage(picture))
+                using (var ring = new Pen(Color.GhostWhite, 2 * height / 1080f))
+                {
+                    draw.Clear(Color.FromArgb(60, 70, 80));
+                    RectangleF prior = GameWindow.MinimapCrop(picture, client, false);
+                    Require(GameWindow.MinimapCrop(picture, client, true) == prior, "没有亮环时应保留固定截取");
+                    float scale = height / 1080f;
+                    var center = new PointF(client.Left + 151 * scale, client.Top + 120 * scale);
+                    float radius = 94.5f * scale;
+                    draw.DrawArc(ring, center.X - radius, center.Y - radius, radius * 2, radius * 2, 0, 285);
+                    Require(GameWindow.MinimapCrop(picture, client, true) == prior, "内圈无地形时不得采纳亮环");
+                    draw.Clear(Color.FromArgb(60, 70, 80));
+                    DrawMinimapTestTerrain(draw, center, scale);
+                    draw.DrawArc(ring, center.X - radius, center.Y - radius, radius * 2, radius * 2, 0, 140);
+                    Require(GameWindow.MinimapCrop(picture, client, true) == prior, "短亮弧不应被采纳为完整小地图");
+                    draw.DrawArc(ring, center.X - radius, center.Y - radius, radius * 2, radius * 2, 0, 285);
+                    RectangleF refined = GameWindow.MinimapCrop(picture, client, true);
+                    var measured = new PointF(refined.Left + refined.Width / 2, refined.Top + refined.Height / 2);
+                    Require(Similarity.Distance(measured, center) <= 1.5 * scale && Math.Abs(refined.Width / 2 - radius) <= 1.6 * scale,
+                        "有三个象限亮环可见时应校正实际圆心和半径");
+                    Require(GameWindow.MinimapCrop(picture, client, false) == prior, "加载画面应跳过圆环搜索");
+                    var window = (GameWindow)Activator.CreateInstance(typeof(GameWindow), BindingFlags.Instance | BindingFlags.NonPublic,
+                        null, new object[] { IntPtr.Zero, 0u }, null);
+                    Require(AcceptMinimapCrop(window, picture, client, false) == prior && window.MinimapGeometry == 0,
+                        "单帧亮环不得改变跟踪坐标系");
+                    var queue = new CaptureQueue();
+                    CaptureQueue.Request ignored = queue.Start(window.Identity, AppClock.Now + 5000);
+                    int proposal;
+                    Action accept;
+                    window.PrepareMinimapCrop(picture, client, false, out proposal, out accept, ignored);
+                    Require(proposal == 1 && !queue.Finish(ignored, ignored.Deadline + 1) && window.MinimapGeometry == 0,
+                        "截图及时返回但匹配超时的帧不得提交新的截取");
+                    ignored = queue.Start(window.Identity, AppClock.Now + 5000);
+                    queue.Reset();
+                    Require(window.PrepareMinimapCrop(picture, client, false, out proposal, out accept, ignored) == prior && proposal == 0,
+                        "取消的截图不得确认新的截取");
+                    RectangleF registered = AcceptMinimapCrop(window, picture, client, false);
+                    Require(Math.Abs(registered.Width - refined.Width) < .01 && window.MinimapGeometry == 1,
+                        "两帧一致后应固定经确认的截取");
+                    draw.Clear(Color.Black);
+                    Require(AcceptMinimapCrop(window, picture, client, false) == registered && window.MinimapGeometry == 1,
+                        "短时遮挡不得改变已确认的截取");
+                    var shifted = new PointF(client.Left + 143 * scale, client.Top + 124 * scale);
+                    DrawMinimapTestTerrain(draw, shifted, scale);
+                    draw.DrawArc(ring, shifted.X - radius, shifted.Y - radius, radius * 2, radius * 2, 0, 285);
+                    Require(AcceptMinimapCrop(window, picture, client, false) == registered && window.MinimapGeometry == 1,
+                        "同尺寸下单帧偏移仍保留已确认的截取");
+                    RectangleF shiftedCrop = AcceptMinimapCrop(window, picture, client, false);
+                    Require(shiftedCrop.Left < registered.Left && window.MinimapGeometry == 2,
+                        "同尺寸下连续偏移应重新校正截取");
+                    var resized = new Rectangle(client.Location, new Size(960, 540));
+                    AcceptMinimapCrop(window, picture, resized, false);
+                    Require(window.MinimapGeometry == 3, "换尺寸时应解除旧截取并使旧配准失效");
+
+                    draw.Clear(Color.FromArgb(60, 70, 80));
+                    DrawMinimapTestTerrain(draw, center, scale);
+                    draw.DrawArc(ring, center.X - radius, center.Y - radius, radius * 2, radius * 2, 0, 285);
+                    AcceptMinimapCrop(window, picture, client, false);
+                    AcceptMinimapCrop(window, picture, client, false);
+                    int beforeLoading = window.MinimapGeometry;
+                    Require(AcceptMinimapCrop(window, picture, client, true) == prior && window.MinimapGeometry == beforeLoading + 1,
+                        "传送时应解除旧截取以便同一窗口尺寸也能重新校正");
+                    Require(AcceptMinimapCrop(window, picture, client, true) == prior && window.MinimapGeometry == beforeLoading + 1,
+                        "连续加载帧不得重复改变截取坐标系");
+
+                    draw.Clear(Color.FromArgb(60, 70, 80));
+                    var largeHud = new PointF(client.Left + .170f * height, client.Top + .152f * height);
+                    float largeRadius = .107f * height;
+                    DrawMinimapTestTerrain(draw, largeHud, scale);
+                    draw.DrawEllipse(ring, largeHud.X - largeRadius, largeHud.Y - largeRadius, largeRadius * 2, largeRadius * 2);
+                    RectangleF largeCrop = GameWindow.MinimapCrop(picture, client, true);
+                    Require(Similarity.Distance(new PointF(largeCrop.Left + largeCrop.Width / 2, largeCrop.Top + largeCrop.Height / 2),
+                        largeHud) < 2 * scale && Math.Abs(largeCrop.Width / 2 - largeRadius) < 2 * scale,
+                        "能够在第二种 HUD 布局中找回离先验较远的小地图");
+                    var extent = new Rectangle(client.Location, new Size((int)Math.Ceiling(client.Width * .22), (int)Math.Ceiling(client.Height * .35)));
+                    using (Bitmap partial = picture.Clone(extent, System.Drawing.Imaging.PixelFormat.Format24bppRgb))
+                    {
+                        RectangleF partialCrop = GameWindow.MinimapCrop(partial, new Rectangle(Point.Empty, client.Size), true);
+                        partialCrop.Offset(client.X, client.Y);
+                        Require(Math.Abs(partialCrop.Left - largeCrop.Left) < .1f && Math.Abs(partialCrop.Top - largeCrop.Top) < .1f &&
+                            Math.Abs(partialCrop.Width - largeCrop.Width) < .1f, "局部屏幕截取应保持与整窗相同的地图坐标");
+                    }
+                }
+            }
+        }
+
+        private static RectangleF AcceptMinimapCrop(GameWindow window, Bitmap picture, Rectangle client, bool loading)
+        {
+            int geometry;
+            Action accept;
+            RectangleF crop = window.PrepareMinimapCrop(picture, client, loading, out geometry, out accept);
+            accept();
+            return crop;
+        }
+
+        private static void DrawMinimapTestTerrain(Graphics draw, PointF center, float scale)
+        {
+            using (var road = new SolidBrush(Color.FromArgb(153, 151, 143)))
+                for (int i = -6; i <= 6; i++)
+                    draw.FillRectangle(road, center.X + i * 8 * scale, center.Y - 50 * scale, 4 * scale, 100 * scale);
         }
 
         private static void CheckCalibration()
@@ -379,7 +866,7 @@ namespace StarbondMap
             }
         }
 
-        private static void CheckDisappearance()
+        private static void CheckIconObservation()
         {
             var at = new PointF(126, 123);
             MiniFrame blank = FromRaster(TestRaster(), new PointF(340, 390), 2.273, 0, 1);
@@ -391,17 +878,6 @@ namespace StarbondMap
             Require(shown == Presence.Present && gone == Presence.Absent, "不能区分在场图标与背景");
             Presence outside = IconTemplate.Observe(blank, new PointF(90, 171), registered, 0);
             Require(outside == Presence.Unknown && IconTemplate.Observe(blank, at, registered, .3) == Presence.Unknown, "离开视野或旋转应为未知状态");
-            var detector = new Disappearance();
-            detector.Observe(shown, 100);
-            detector.Observe(gone, 450);
-            detector.Observe(outside, 800);
-            for (int t = 1100; t <= 4300; t += 400) Require(!detector.Observe(gone, t), "离开视野后的消失不能计入");
-            detector.Observe(shown, 4600);
-            for (int t = 5000; t < 7000; t += 400) Require(!detector.Observe(gone, t), "连续时间不足不应确认完成");
-            Require(detector.Observe(gone, 7000), "持续消失应得到完成证据");
-            detector.Observe(shown, 7500);
-            detector.Observe(gone, 7900);
-            for (int t = 9200; t < 12200; t += 400) Require(!detector.Observe(gone, t), "帧中断后需要再次看见图标");
         }
 
         private static MiniFrame WithIcon(MiniFrame blank, PointF at, bool cornersOnly)
@@ -477,10 +953,10 @@ namespace StarbondMap
                     accept.Invoke(window, new object[] { latest, FrameMatcher.Find(visible, latest) });
                     for (long time = 1200; time <= 2400; time += 400)
                         accept.Invoke(window, new object[] { new MiniFrame(background.Bgr, time), null });
-                    Require(progress.Records(id).Single().Stage == EncounterStage.Registered, "静止画面的缺失时间还未到阈值");
+                    Require(progress.Records(id).Single().Stage == EncounterStage.Registered, "静止画面缺少图标时应保留登记");
                     accept.Invoke(window, new object[] { new MiniFrame(background.Bgr, 2800), null });
-                    Require(progress.Records(id).Single().Stage == EncounterStage.Complete, "每次成功采集的相同画面应按真实时间确认完成");
-                    Require(((AtlasView)MainField("atlas").GetValue(window)).Completed.Contains(encounter.Key), "自动完成后应隐藏本机点位");
+                    Require(progress.Records(id).Single().Stage == EncounterStage.Registered && !progress.Completed(id).Contains(encounter.Key),
+                        "持续采到相同的缺失画面时应保留已登记的本机点位");
                 }
             }
             finally { if (File.Exists(path)) File.Delete(path); if (Directory.Exists(directory)) Directory.Delete(directory); }
@@ -513,7 +989,7 @@ namespace StarbondMap
                     MainField("storeReady").SetValue(window, true);
                     MainField("tracking").SetValue(window, fit);
                     MainField("stable").SetValue(window, 3);
-                    atlas.SetMap(definition, CancellationToken.None, progress.HiddenOnMinimap(map));
+                    atlas.SetMap(definition, CancellationToken.None);
                     atlas.Points = testPoints;
                     atlas.CenterAt(point.Location);
 
@@ -549,136 +1025,196 @@ namespace StarbondMap
                     MethodInfo check = typeof(MainWindow).GetMethod("CheckEncounters", BindingFlags.Instance | BindingFlags.NonPublic);
                     Action<byte[], long> sample = (color, time) => check.Invoke(window, new object[] { new MiniFrame(color, time) });
 
-                    sample(background.Bgr, 100);
-                    Require(atlas.NearestPoint(point.Location) == point, "一帧缺少图标时应等下一帧核对");
-                    for (int t = 500; t <= 2500; t += 400) sample(background.Bgr, t);
-                    Require(!progress.Records(map).Any(), "从未看到图标的空点不能计为完成");
-                    Require(atlas.NearestPoint(point.Location) == null && atlas.NearestPoint(inner.Location) == null &&
-                        atlas.NearestPoint(edge.Location) == null && atlas.NearestPoint(outside.Location) == outside,
-                        "跟随时应隐藏可判读范围内未出现的图案，并保留小地图之外的点位");
-                    Require(!File.Exists(path), "连续帧应合并保存隐藏状态");
-                    MethodInfo saveVisibility = typeof(MainWindow).GetMethod("FlushMinimapVisibility", BindingFlags.Instance | BindingFlags.NonPublic);
-                    long saveDeadline = AppClock.Now + 3500;
-                    while (!File.Exists(path) && AppClock.Now < saveDeadline)
-                    {
-                        Application.DoEvents();
-                        Thread.Sleep(15);
-                    }
-                    Require(File.Exists(path), "计时器应在隐藏状态改变后自动落盘");
-                    var remembered = new ProgressStore(path);
-                    remembered.Load();
-                    using (var reopenedAtlas = new AtlasView())
-                    {
-                        reopenedAtlas.SetMap(definition, CancellationToken.None, remembered.HiddenOnMinimap(map));
-                        reopenedAtlas.Points = testPoints;
-                        Require(reopenedAtlas.NearestPoint(point.Location) == null && !remembered.Records(map).Any(),
-                            "重开应记得隐藏，但不应把从未出现的图标写为完成");
-                    }
-                    progress.RememberMinimapVisibility(map, new[] { "retry-memory" }, new string[0]);
-                    using (File.Open(path, FileMode.Open, FileAccess.Read, FileShare.Read))
-                    {
-                        saveVisibility.Invoke(window, null);
-                        var retry = (System.Windows.Forms.Timer)MainField("visibilitySave").GetValue(window);
-                        Require(retry.Enabled && retry.Interval == 5000, "文件短暂占用应安排重试");
-                    }
-                    saveVisibility.Invoke(window, null);
-                    remembered.Load();
-                    Require(remembered.HiddenOnMinimap(map).Contains("retry-memory") &&
-                        ((Label)MainField("progressStatus").GetValue(window)).Text.Length == 0,
-                        "解除占用后应写入隐藏状态并清除失败提示");
-                    atlas.ShowWikiPoints = true;
-                    Require(atlas.NearestPoint(point.Location) == point, "开启 Wiki 点位后可查看原标点");
-                    atlas.ShowWikiPoints = false;
-                    atlas.Follow = false;
-                    Require(atlas.NearestPoint(point.Location) == null, "拖动地图应沿用隐藏状态");
-                    atlas.Follow = true;
-                    atlas.SetMap(new MapDefinition("other", "另一张测试地图", definition.Size, null, null, null, 0, 0), CancellationToken.None);
-                    Require(atlas.NearestPoint(point.Location) == point, "另一张地图应独立保留自己的显示状态");
-                    atlas.SetMap(definition, CancellationToken.None, progress.HiddenOnMinimap(map));
-                    Require(atlas.NearestPoint(point.Location) == null, "切回同一张地图不应让已隐藏的图案闪回");
+                    for (int t = 100; t <= 2500; t += 400) sample(background.Bgr, t);
+                    Require(atlas.NearestPoint(point.Location) == point && atlas.NearestPoint(inner.Location) == inner &&
+                        atlas.NearestPoint(edge.Location) == edge && atlas.NearestPoint(outside.Location) == outside,
+                        "图标缺失时，小地图内外的未完成地图点都应保持可选");
+                    Require(!progress.Records(map).Any() && !File.Exists(path), "从未出现的图标不能创建完成或隐藏记录");
+
+                    sample(before, 2700);
+                    sample(before, 2900);
+                    sample(before, 3100);
+                    byte[] template = IconTemplate.Register(new MiniFrame(before, 3100), pixel);
+                    Require(template != null, "测试图案应能登记");
+                    var local = new Encounter(map, "local-puzzle-test", point.Name, point.Location, fit.Angle, fit.Scale,
+                        template, EncounterStage.Registered);
+                    progress.Put(local);
+                    sample(before, 3200);
+                    Encounter linked = progress.Records(map).Single();
+                    Require(linked.Key == local.Key && linked.Location == local.Location && linked.WikiPointKey == point.Id,
+                        "本机登记可关联到 Wiki 点位，同时应保留原坐标与记录键");
+                    Similarity farther = Similarity.At(fit.Scale, fit.Angle, new PointF(158, 119), point.Location);
+                    MainField("tracking").SetValue(window, farther);
+                    for (int t = 3300; t <= 6500; t += 400) sample(background.Bgr, t);
+                    Require(atlas.NearestPoint(point.Location) == point &&
+                        progress.Records(map).Single().Stage == EncounterStage.Registered,
+                        "已登记的图案离开普通判读范围后应保持未完成、可选");
 
                     MainField("tracking").SetValue(window, Similarity.At(fit.Scale, 0, MiniFrame.Center, new PointF(100, 100)));
-                    sample(background.Bgr, 2600);
-                    Require(atlas.NearestPoint(point.Location) == null, "点位暂时移出小地图范围时不应闪回");
-                    typeof(MainWindow).GetMethod("LoseFix", BindingFlags.Instance | BindingFlags.NonPublic).Invoke(window, new object[] { "测试重新定位" });
-                    Require(atlas.NearestPoint(point.Location) == null, "重新定位期间不应清空已确认的显示状态");
-                    MainField("tracking").SetValue(window, fit);
-                    sample(dimmed, 2650);
-                    sample(dimmed, 2680);
-                    Require(atlas.NearestPoint(point.Location) == null, "移动或未稳定时的相似图案不应让隐藏点重新出现");
-                    MainField("stable").SetValue(window, 3);
-                    sample(dimmed, 2700);
-                    Require(atlas.NearestPoint(point.Location) == null, "单帧相似图案不能让隐藏标点重新出现");
-                    sample(background.Bgr, 2800);
-                    sample(dimmed, 2900);
-                    Require(atlas.NearestPoint(point.Location) == null, "分开的两次图案命中不能合并为连续观察");
-                    sample(dimmed, 3100);
-                    Require(atlas.NearestPoint(point.Location) == point && atlas.NearestPoint(edge.Location) == null, "连续两帧认出图案才恢复对应点位");
-                    saveVisibility.Invoke(window, null);
-                    remembered.Load();
-                    Require(!remembered.HiddenOnMinimap(map).Contains(point.Id) && remembered.HiddenOnMinimap(map).Contains(edge.Id),
-                        "重新识别后只应恢复对应点位的已保存状态");
-                    for (int t = 3300; t <= 4100; t += 400) sample(before, t);
-                    MainField("tracking").SetValue(window, Similarity.At(fit.Scale, 0, MiniFrame.Center, new PointF(100, 100)));
-                    sample(background.Bgr, 4300);
-                    MainField("tracking").SetValue(window, fit);
-                    for (int t = 4500; t <= 6900; t += 400) sample(background.Bgr, t);
-                    Require(!progress.Records(map).Any(), "走出视野再回来，不能凭消失判为完成");
-
-                    for (int t = 7300; t <= 8100; t += 400) sample(before, t);
-                    Similarity turned = Similarity.At(fit.Scale, .42, pixel, point.Location);
-                    MainField("tracking").SetValue(window, turned);
-                    sample(before, 8500);
-                    MainField("tracking").SetValue(window, Similarity.At(fit.Scale, turned.Angle, MiniFrame.Center, point.Location));
-                    sample(background.Bgr, 8900);
-                    MainField("tracking").SetValue(window, turned);
-                    for (int t = 9300; t < 11300; t += 400) sample(background.Bgr, t);
-                    Require(!progress.Records(map).Any(), "经过角色中心遮挡时，只能在重新清晰可见后开始计算消失时间");
-                    sample(background.Bgr, 11300);
-                    Require(progress.Records(map).Single().Stage == EncounterStage.Complete && atlas.NearestPoint(point.Location) == null,
-                        "确定同一个 Wiki 点完成后，选择区域和图案均应隐藏");
+                    sample(background.Bgr, 6700);
+                    typeof(MainWindow).GetMethod("LoseFix", BindingFlags.Instance | BindingFlags.NonPublic)
+                        .Invoke(window, new object[] { "测试重新定位" });
+                    Require(atlas.NearestPoint(point.Location) == point, "离开小地图视野或定位中断后应保留点位");
                     var reopened = new ProgressStore(path);
                     reopened.Load();
-                    Require(reopened.Completed(map).Contains(point.Id), "自动完成应在重开后保留");
-                    var nearbyPixel = new PointF(pixel.X + 6, pixel.Y);
-                    Require(glyph.FindVisible(new MiniFrame(before, 1), nearbyPixel).HasValue,
-                        "重影回归应在邻点的搜索范围内看到已完成点的图案");
-                    var nearby = new WikiPoint("near-completed", "相邻奇遇", "puzzle", new string[0], turned.Apply(nearbyPixel));
-                    var disputed = new WikiPoint("disputed", "近似重合", "puzzle", new string[0], turned.Apply(new PointF(pixel.X + .5f, pixel.Y)));
-                    MainField("encounterPoints").SetValue(window, testPoints.Concat(new[] { nearby, disputed }).ToArray());
-                    progress.RememberMinimapVisibility(map, new[] { nearby.Id, disputed.Id }, new string[0]);
-                    atlas.ShowWikiPoints = true;
-                    sample(before, 11400);
-                    sample(before, 11450);
-                    Require(atlas.NearestPoint(point.Location) == null && progress.Completed(map).Contains(point.Id) &&
-                        progress.HiddenOnMinimap(map).Contains(nearby.Id) && progress.HiddenOnMinimap(map).Contains(disputed.Id),
-                        "已完成图案重新可见后仍应隐藏，且不能借给相邻点或近似等距的点");
-                    MainField("encounterPoints").SetValue(window, testPoints);
-                    atlas.ShowWikiPoints = false;
-                    typeof(MainWindow).GetMethod("ChangeRecord", BindingFlags.Instance | BindingFlags.NonPublic).Invoke(window, new object[] { false });
-                    Require(atlas.NearestPoint(point.Location) == point && !progress.Completed(map).Contains(point.Id), "撤销应恢复原 Wiki 图标及点击区域");
-                    reopened.Load();
-                    Require(!reopened.HiddenOnMinimap(map).Contains(point.Id), "撤销后应同时清除该点的隐藏记忆");
-                    sample(background.Bgr, 11500);
-                    Require(atlas.NearestPoint(point.Location) == point, "撤销后需要重新连续两帧才能暂时隐藏");
-                    MainField("tracking").SetValue(window, fit);
-                    for (int t = 11700; t <= 12500; t += 400) sample(before, t);
-                    var watching = (System.Collections.IDictionary)MainField("evidence").GetValue(window);
-                    Require(watching.Contains(point.Id), "重新定向前应已开始核对");
-                    Similarity corrected = Similarity.At(fit.Scale, .25, MiniFrame.Center, center);
-                    typeof(MainWindow).GetMethod("RebaseEncounterEvidence", BindingFlags.Instance | BindingFlags.NonPublic)
-                        .Invoke(window, new object[] { fit, corrected });
-                    Require(!watching.Contains(point.Id), "当前画面重配准后，周边点移位时旧证据应清空");
-                    for (int t = 12900; t <= 13700; t += 400) sample(before, t);
-                    for (int t = 14100; t <= 16100; t += 400) sample(background.Bgr, t);
-                    Require(progress.Completed(map).Contains(point.Id), "撤销后在新朝向再次看到图案，应能重新确认完成");
-                    progress.RememberMinimapVisibility(map, new[] { "recorded-on-close" }, new string[0]);
+                    Require(reopened.Completed(map).Count == 0 && reopened.HiddenOnMinimap(map).Count == 0,
+                        "重开后不应出现由图案消失产生的完成或隐藏记录");
                 }
-                var afterClose = new ProgressStore(path);
-                afterClose.Load();
-                Require(afterClose.HiddenOnMinimap("tc-200000").Contains("recorded-on-close"), "退出时应保存尚未写入的隐藏状态");
             }
             finally { if (File.Exists(path)) File.Delete(path); if (Directory.Exists(directory)) Directory.Delete(directory); }
+        }
+
+        private static void CheckNearbyEncounterDisappearance()
+        {
+            string folder = Path.Combine(Path.GetTempPath(), "starbond-nearby-encounter-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(folder);
+            try
+            {
+                const string map = "tc-100000";
+                var definition = new MapDefinition(map, "测试地图", new Size(2048, 2048), null, null, null, 0, 0);
+                var center = new PointF(340, 390);
+                var innerPixel = new PointF(128, 101);
+                var outerPixel = new PointF(143, 104);
+                Similarity fit = Similarity.At(2.273, 0, MiniFrame.Center, center);
+                GrayRaster terrain = TestRaster();
+                MiniFrame ground = FromRaster(terrain, center, fit.Scale, fit.Angle, 1);
+                MethodInfo check = typeof(MainWindow).GetMethod("CheckEncounters", BindingFlags.Instance | BindingFlags.NonPublic);
+                MethodInfo undo = typeof(MainWindow).GetMethod("UndoLastAutomaticEncounter", BindingFlags.Instance | BindingFlags.NonPublic);
+                foreach (WikiFeature feature in new[] { WikiFeature.ChipoPuzzle, WikiFeature.ExplorationChallenge, WikiFeature.Umi, WikiFeature.Astraxiom })
+                {
+                    string path = Path.Combine(folder, feature + ".json");
+                    using (var window = new MainWindow(path))
+                    using (Bitmap icon = WikiClient.LoadFeatureIcon(feature, CancellationToken.None))
+                    {
+                        bool astraxiom = feature == WikiFeature.Astraxiom;
+                        PointF pixel = astraxiom ? innerPixel : outerPixel;
+                        var point = new WikiPoint("near-test", "近距离测试", "nearby", new[] { "old-key" }, fit.Apply(pixel), feature, false);
+                        WikiPoint[] points = { point };
+                        var progress = (ProgressStore)MainField("progress").GetValue(window);
+                        var atlas = (AtlasView)MainField("atlas").GetValue(window);
+                        atlas.SetMap(definition, CancellationToken.None);
+                        atlas.Points = points;
+                        MainField("currentMap").SetValue(window, definition);
+                        MainField("points").SetValue(window, points);
+                        MainField("encounterPoints").SetValue(window, points);
+                        MainField("storeReady").SetValue(window, true);
+                        MainField("tracking").SetValue(window, fit);
+                        MainField("stable").SetValue(window, 3);
+                        var glyph = new MinimapGlyph(icon, feature);
+                        ((Dictionary<WikiFeature, MinimapGlyph>)MainField("minimapGlyphs").GetValue(window)).Add(feature, glyph);
+                        byte[] visible = RenderMinimapGlyph(ground, pixel, icon);
+                        Require(glyph.FindVisible(new MiniFrame(visible, 1), pixel).HasValue, "应能识别近距离图案 · " + feature);
+                        long tick = 100;
+                        Action<byte[], int> sample = (color, count) =>
+                        {
+                            for (int i = 0; i < count; i++, tick += 400) check.Invoke(window, new object[] { new MiniFrame(color, tick) });
+                        };
+
+                        sample(visible, 2);
+                        sample(ground.Bgr, 7);
+                        Require(!progress.Completed(map).Any(), "只看见两帧不能记录完成 · " + feature);
+                        sample(visible, 3);
+                        sample(ground.Bgr, 3);
+                        sample(visible, 1);
+                        sample(ground.Bgr, 5);
+                        Require(!progress.Completed(map).Any(), "短暂遮挡后应重新累计缺失证据 · " + feature);
+
+                        PointF fartherPixel = astraxiom ? outerPixel : new PointF(160, 105);
+                        Similarity farther = Similarity.At(fit.Scale, fit.Angle, fartherPixel, point.Location);
+                        MainField("tracking").SetValue(window, farther);
+                        if (astraxiom)
+                        {
+                            MiniFrame farGround = FromRaster(terrain, farther.Apply(MiniFrame.Center), fit.Scale, fit.Angle, 1);
+                            sample(RenderMinimapGlyph(farGround, fartherPixel, icon), 3);
+                            sample(farGround.Bgr, 6);
+                            Require(!progress.Completed(map).Any(), "同在普通判读范围内，小圈外的星律消失也不能写入完成");
+                        }
+                        sample(ground.Bgr, 1);
+                        MainField("tracking").SetValue(window, fit);
+                        sample(ground.Bgr, 7);
+                        Require(!progress.Completed(map).Any(), "离开可靠范围后以前的证据应失效 · " + feature);
+
+                        if (feature == WikiFeature.Umi)
+                        {
+                            var sibling = new WikiPoint("other-site", "独立乌咪", "umi", new[] { point.Id },
+                                new PointF(740, 750), feature, false);
+                            atlas.Points = new[] { point, sibling };
+                            MainField("points").SetValue(window, atlas.Points);
+                            MainField("encounterPoints").SetValue(window, atlas.Points);
+                            sample(visible, 3);
+                            sample(ground.Bgr, 6);
+                            Require(!progress.Completed(map).Any() && atlas.PointShown(sibling), "共享旧别名时不能误写另一个乌咪");
+                            atlas.Points = points;
+                            MainField("points").SetValue(window, points);
+                            MainField("encounterPoints").SetValue(window, points);
+                        }
+
+                        sample(visible, 3);
+                        Similarity underPlayer = Similarity.At(fit.Scale, fit.Angle, MiniFrame.Center, point.Location);
+                        MainField("tracking").SetValue(window, underPlayer);
+                        MainField("stable").SetValue(window, 0);
+                        sample(ground.Bgr, 3);
+                        Require(!progress.Completed(map).Any(), "玩家图标遮挡目标时不应完成 · " + feature);
+                        PointF afterPixel = astraxiom ? new PointF(58, 101) : new PointF(42, 104);
+                        Similarity afterApproach = Similarity.At(fit.Scale, fit.Angle, afterPixel, point.Location);
+                        MainField("tracking").SetValue(window, afterApproach);
+                        MainField("stable").SetValue(window, 3);
+                        MiniFrame after = FromRaster(terrain, afterApproach.Apply(MiniFrame.Center), fit.Scale, fit.Angle, 1);
+                        sample(after.Bgr, 6);
+                        var reopened = new ProgressStore(path);
+                        reopened.Load();
+                        Require(reopened.Completed(map).Contains(point.Id) && !atlas.PointShown(point),
+                            "近距离持续消失应记录已完成并隐藏对应点位 · " + feature);
+                        undo.Invoke(window, null);
+                        MainField("tracking").SetValue(window, fit);
+                        sample(visible, 3);
+                        sample(ground.Bgr, 7);
+                        Require(!progress.Completed(map).Contains(point.Id) && atlas.PointShown(point),
+                            "人工撤销后应保持未完成 · " + feature);
+                    }
+                }
+
+                string localPath = Path.Combine(folder, "registered.json");
+                using (var window = new MainWindow(localPath))
+                {
+                    PointF pixel = outerPixel;
+                    var progress = (ProgressStore)MainField("progress").GetValue(window);
+                    MiniFrame visible = WithIcon(ground, pixel, false);
+                    var registered = new Encounter(map, "local-nearby-test", "本机登记", fit.Apply(pixel), fit.Angle, fit.Scale,
+                        IconTemplate.Register(visible, pixel), EncounterStage.Registered);
+                    progress.Put(registered);
+                    MainField("currentMap").SetValue(window, definition);
+                    MainField("storeReady").SetValue(window, true);
+                    MainField("tracking").SetValue(window, fit);
+                    MainField("stable").SetValue(window, 3);
+                    for (long tick = 100; tick <= 3300; tick += 400)
+                        check.Invoke(window, new object[] { new MiniFrame(tick < 1300 ? visible.Bgr : ground.Bgr, tick) });
+                    Require(progress.Completed(map).Contains(registered.Key), "未绑定 Wiki 的本机登记点应恢复自动识别路径");
+                }
+            }
+            finally { Directory.Delete(folder, true); }
+        }
+
+        private static byte[] RenderMinimapGlyph(MiniFrame ground, PointF pixel, Bitmap icon)
+        {
+            using (var scaled = new Bitmap(32, 32))
+            {
+                int width = (int)Math.Round(24.0 * icon.Width / Math.Max(icon.Width, icon.Height));
+                int height = (int)Math.Round(24.0 * icon.Height / Math.Max(icon.Width, icon.Height));
+                using (Graphics drawing = Graphics.FromImage(scaled))
+                {
+                    drawing.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.HighQualityBilinear;
+                    drawing.DrawImage(icon, new Rectangle(16 - width / 2, 16 - height / 2, width, height));
+                }
+                byte[] rendered = (byte[])ground.Bgr.Clone();
+                for (int y = 0; y < scaled.Height; y++)
+                    for (int x = 0; x < scaled.Width; x++)
+                    {
+                        int at = (((int)pixel.Y + y - 16) * MiniFrame.Size + (int)pixel.X + x - 16) * 3;
+                        rendered[at] = rendered[at + 1] = rendered[at + 2] = (byte)(37 + scaled.GetPixel(x, y).A * 208 / 255);
+                    }
+                return rendered;
+            }
         }
 
         private static void CheckTrackingCadence()
@@ -739,6 +1275,20 @@ namespace StarbondMap
                 rebased = (Similarity?)typeof(MainWindow).GetMethod("Rebase", BindingFlags.Instance | BindingFlags.NonPublic)
                     .Invoke(window, new object[] { stopped, fit });
                 Require(rebased.HasValue, "静止期间多次采到的相同画面仍应作为最近的配准基准");
+
+                var atlas = (AtlasView)MainField("atlas").GetValue(window);
+                atlas.PlayerHeading = 0;
+                long afterGap = stopped.Tick + 140L * 91 + 1500;
+                accept.Invoke(window, new object[] { new MiniFrame(moved, afterGap), null });
+                Require(!atlas.PlayerHeading.HasValue, "采集间隔过长时相同画面也不能继续显示旧朝向");
+                atlas.PlayerHeading = 0;
+                var recropped = new MiniFrame(moved, afterGap + 140, false, 1);
+                accept.Invoke(window, new object[] { recropped, Similarity.Identity });
+                rebased = (Similarity?)typeof(MainWindow).GetMethod("Rebase", BindingFlags.Instance | BindingFlags.NonPublic)
+                    .Invoke(window, new object[] { stopped, fit });
+                Require(MainField("latest").GetValue(window) == recropped && MainField("tracking").GetValue(window) == null &&
+                    !atlas.Current && !atlas.PlayerHeading.HasValue && !rebased.HasValue,
+                    "截取坐标变化时应丢弃旧变换和朝向，即使画面哈希相同");
             }
         }
 
@@ -780,6 +1330,31 @@ namespace StarbondMap
                 var fit = (Similarity?)MainField("tracking").GetValue(window);
                 Require(fit.HasValue && Similarity.Distance(fit.Value.Apply(MiniFrame.Center), current) < 7,
                     "间隔三秒时应在上次位置附近恢复定位");
+
+                using (var request = new CancellationTokenSource())
+                {
+                    MainField("tracking").SetValue(window, null);
+                    MainField("search").SetValue(window, request);
+                    MainField("lastReliableFrame").SetValue(window, AppClock.Now);
+                    ((Dictionary<string, PointF>)MainField("lastLocations").GetValue(window))[map.Id] = previous;
+                    var wide = new TaskCompletionSource<AbsoluteMatch>();
+                    MiniFrame earlier = new MiniFrame(new byte[frame.Bgr.Length], AppClock.Now);
+                    MethodInfo retry = typeof(MainWindow).GetMethod("RetryNearbyWhileWideSearch", flags);
+                    var pending = (Task<Tuple<MiniFrame, AbsoluteMatch>>)retry.Invoke(window,
+                        new object[] { earlier, reference, wide.Task, request });
+                    long deadline = AppClock.Now + 3500;
+                    while (!pending.IsCompleted && AppClock.Now < deadline)
+                    {
+                        accept.Invoke(window, new object[] { new MiniFrame(frame.Bgr, AppClock.Now), null });
+                        Application.DoEvents();
+                        Thread.Sleep(15);
+                    }
+                    MainField("search").SetValue(window, null);
+                    request.Cancel();
+                    Require(pending.Status == TaskStatus.RanToCompletion && pending.Result != null && !wide.Task.IsCompleted &&
+                        Similarity.Distance(pending.Result.Item2.Transform.Apply(MiniFrame.Center), current) < 7,
+                        "全图搜索未结束时应凭新的可信画面恢复附近定位");
+                }
             }
         }
 
@@ -865,6 +1440,103 @@ namespace StarbondMap
                 Application.DoEvents();
                 Thread.Sleep(10);
             }
+        }
+
+        private static void CheckAstraxiomVisibility()
+        {
+            string folder = Path.Combine(Path.GetTempPath(), "starbond-astraxiom-test-" + Guid.NewGuid().ToString("N"));
+            string path = Path.Combine(folder, "progress.json");
+            try
+            {
+                using (var window = new MainWindow(path))
+                using (var icon = new Bitmap(19, 19))
+                {
+                    const string mapId = "tc-100000";
+                    var pixel = new PointF(121, 105);
+                    var center = new PointF(340, 390);
+                    Similarity fit = Similarity.At(2.273, 0, MiniFrame.Center, center);
+                    var map = new MapDefinition(mapId, "测试地图", new Size(2048, 2048), null, null, null, 0, 0);
+                    var star = new WikiPoint("astral-test", "测试星律", "astraxiom", new[] { "astral-test", "legacy-astral-id" }, fit.Apply(pixel));
+                    var puzzle = new WikiPoint("nearby-puzzle", "附近解谜", "puzzle", new string[0], fit.Apply(new PointF(50, 105)));
+                    var atlas = (AtlasView)MainField("atlas").GetValue(window);
+                    var progress = (ProgressStore)MainField("progress").GetValue(window);
+                    GrayRaster terrain = TestRaster();
+                    MiniFrame ground = FromRaster(terrain, center, fit.Scale, fit.Angle, 1);
+                    MiniFrame present = WithIcon(ground, pixel, false);
+                    var record = new Encounter(mapId, "local-astral-test", "测试星律", star.Location, fit.Angle, fit.Scale,
+                        IconTemplate.Register(present, pixel), EncounterStage.Registered, star.Id);
+                    progress.RememberMinimapVisibility(mapId, new[] { star.Id, puzzle.Id }, new string[0]);
+                    progress.Put(record);
+                    var reopened = new ProgressStore(path);
+                    reopened.Load();
+                    Require(reopened.HiddenOnMinimap(mapId).SetEquals(new[] { star.Id, puzzle.Id }),
+                        "测试存档应包含星律与普通奇遇的旧隐藏状态");
+                    atlas.SetMap(map, CancellationToken.None);
+                    atlas.Points = new[] { star, puzzle };
+                    Require(atlas.PointShown(star), "旧暂隐藏记录应允许星律重新显示和指引");
+                    MainField("points").SetValue(window, atlas.Points);
+                    atlas.CenterAt(star.Location);
+                    MainField("currentMap").SetValue(window, map);
+                    MainField("encounterPoints").SetValue(window, new[] { star, puzzle });
+                    MainField("storeReady").SetValue(window, true);
+                    MainField("tracking").SetValue(window, fit);
+                    MainField("stable").SetValue(window, 3);
+                    using (Graphics graphics = Graphics.FromImage(icon))
+                        graphics.FillEllipse(Brushes.White, 3, 5, 13, 9);
+                    var glyphs = (Dictionary<WikiFeature, MinimapGlyph>)MainField("minimapGlyphs").GetValue(window);
+                    MethodInfo check = typeof(MainWindow).GetMethod("CheckEncounters", BindingFlags.Instance | BindingFlags.NonPublic);
+                    for (long tick = 400; tick <= 1200; tick += 400)
+                        check.Invoke(window, new object[] { new MiniFrame(present.Bgr, tick) });
+                    glyphs.Add(WikiFeature.Astraxiom, new MinimapGlyph(icon, WikiFeature.Astraxiom));
+                    var fartherPixel = new PointF(136, 119);
+                    Similarity farther = Similarity.At(fit.Scale, fit.Angle, fartherPixel, star.Location);
+                    Require(IconTemplate.InView(fartherPixel) && MiniFrame.Inside(fartherPixel, MinimapGlyph.VisibleRadius),
+                        "模拟离开星律的近距离显示圈，但仍处于通用小地图判读范围");
+                    MainField("tracking").SetValue(window, farther);
+                    MiniFrame outsideDisplay = FromRaster(terrain, farther.Apply(MiniFrame.Center), farther.Scale, farther.Angle, 1);
+                    for (long tick = 1600; tick <= 4800; tick += 400)
+                        check.Invoke(window, new object[] { new MiniFrame(outsideDisplay.Bgr, tick) });
+                    var beyondMinimap = new PointF(171, 170);
+                    Similarity beyond = Similarity.At(fit.Scale, fit.Angle, beyondMinimap, star.Location);
+                    MainField("tracking").SetValue(window, beyond);
+                    MiniFrame beyondFrame = FromRaster(terrain, beyond.Apply(MiniFrame.Center), beyond.Scale, beyond.Angle, 5200);
+                    check.Invoke(window, new object[] { beyondFrame });
+                    Require(progress.Records(mapId).Single().Stage == EncounterStage.Registered &&
+                        atlas.PointShown(star) && atlas.PointShown(puzzle) && atlas.NearestPoint(star.Location) == star,
+                        "星律和同屏普通奇遇离开显示范围后仍应可见，星律也可选");
+
+                    const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
+                    Type main = typeof(MainWindow);
+                    long now = AppClock.Now;
+                    MainField("latest").SetValue(window, new MiniFrame(ground.Bgr, now));
+                    MainField("lastSuccessfulCapture").SetValue(window, now);
+                    atlas.Fix(star.Location, fit.Scale, true);
+                    main.GetMethod("SelectSection", flags).Invoke(window, new[] { Enum.Parse(main.GetNestedType("Section", BindingFlags.NonPublic), "Encounter") });
+                    var filters = (EncounterFilterTile[])MainField("encounterKinds").GetValue(window);
+                    EncounterFilterTile stars = filters.Single(tile => (WikiFeature)tile.Tag == WikiFeature.Astraxiom);
+                    stars.Checked = true;
+                    var guide = typeof(AtlasView).GetField("guideTarget", flags);
+                    Require(guide.GetValue(atlas) == star, "本图无子区限制时应指引最近的未完成星律");
+                    atlas.ShowWikiPoints = true;
+                    stars.Checked = false;
+                    Require(!atlas.PointShown(star) && guide.GetValue(atlas) != star && atlas.PointShown(puzzle),
+                        "关闭星律分类只应影响该分类的地图显示与指引");
+                    stars.Checked = true;
+                    var area = new ExplorationArea(1, "测试子区",
+                        new[] { new PointF(0, 0), new PointF(800, 0), new PointF(800, 800), new PointF(0, 800) });
+                    atlas.SetHighlightedArea(area, true);
+                    Require(!atlas.PointShown(star), "当前子区应排除无此子区标识的星律");
+                    atlas.SetHighlightedArea(null, false);
+                    Require(atlas.PointShown(star), "退出子区限制后可查看无子区匹配的星律");
+
+                    progress.Put(new Encounter(mapId, "legacy-astral-id", star.Name, star.Location, fit.Angle, fit.Scale,
+                        record.Template, EncounterStage.Complete));
+                    main.GetMethod("RefreshEncounterProgress", flags).Invoke(window, null);
+                    Require(!atlas.PointShown(star) && guide.GetValue(atlas) != star &&
+                        progress.Completed(mapId).Contains("legacy-astral-id"), "旧完成别名应继续隐藏星律并排除指引");
+                }
+            }
+            finally { if (Directory.Exists(folder)) Directory.Delete(folder, true); }
         }
 
         private static void CheckAstraxiomOutline()
@@ -987,13 +1659,54 @@ namespace StarbondMap
                     Require(!progress.Completed(map).Contains(neighbor.Id), "已完成挑战仍显示的绿勾不能用于完成相邻点位");
                     MainField("points").SetValue(window, new[] { site });
                     MainField("encounterPoints").SetValue(window, new[] { site });
-                    typeof(MainWindow).GetMethod("ChangeRecord", BindingFlags.Instance | BindingFlags.NonPublic).Invoke(window, new object[] { false });
+                    typeof(MainWindow).GetMethod("UndoLastAutomaticEncounter", BindingFlags.Instance | BindingFlags.NonPublic).Invoke(window, null);
                     verify(color, 1600);
                     verify(color, 1800);
                     var reopened = new ProgressStore(path);
                     reopened.Load();
                     Require(!reopened.Completed(map).Contains(site.Id) && reopened.Records(map).Single().IgnoreChallengeCheck,
                         "撤销后应保留人工状态，持续显示的同一绿勾不能立刻覆盖它");
+
+                    var pipeline = new WikiPoint("challenge-pipeline", "完整轮廓测试", "challenge", new string[0], fit.Apply(pixel), "挑战");
+                    MainField("points").SetValue(window, new[] { pipeline });
+                    MainField("encounterPoints").SetValue(window, new[] { pipeline });
+                    MainField("tracking").SetValue(window, fit);
+                    MainField("stable").SetValue(window, 3);
+                    byte[] rendered;
+                    using (Bitmap icon = WikiClient.LoadFeatureIcon(WikiFeature.ExplorationChallenge, CancellationToken.None))
+                    {
+                        rendered = RenderMinimapGlyph(ground, pixel, icon);
+                        var glyph = new MinimapGlyph(icon, pipeline.Feature);
+                        ((Dictionary<WikiFeature, MinimapGlyph>)MainField("minimapGlyphs").GetValue(window)).Add(pipeline.Feature, glyph);
+                        var measured = glyph.FindVisible(new MiniFrame(rendered, 1100), pixel);
+                        Require(measured.HasValue && measured.Value.Size >= 18, "发布包挑战图案应被完整轮廓识别");
+                        int checkX = (int)Math.Round(measured.Value.Center.X + measured.Value.Size * .28);
+                        int checkY = (int)Math.Round(measured.Value.Center.Y + measured.Value.Size * .38);
+                        for (int y = checkY - 2; y <= checkY + 2; y++)
+                            for (int x = checkX - 2; x <= checkX + 4; x++)
+                            {
+                                int at = (y * MiniFrame.Size + x) * 3;
+                                rendered[at] = rendered[at + 1] = rendered[at + 2] = 64;
+                            }
+                        foreach (Point offset in new[] { new Point(-1, -1), new Point(0, 0), new Point(1, -1), new Point(2, -2) })
+                        {
+                            int at = ((checkY + offset.Y) * MiniFrame.Size + checkX + offset.X) * 3;
+                            rendered[at] = 126; rendered[at + 1] = 226; rendered[at + 2] = 120;
+                        }
+                        MiniFrame composite = new MiniFrame(rendered, 1120);
+                        var withCheck = glyph.FindVisible(composite, pixel);
+                        Require(withCheck.HasValue && ChallengeCompletion.HasCheck(composite, withCheck.Value),
+                            "绿勾合成样本应可识别，原匹配：" + measured.Value.Center + "/" + measured.Value.Size +
+                            "；合成匹配：" + (withCheck.HasValue ? withCheck.Value.Center + "/" + withCheck.Value.Size : "无"));
+                    }
+                    MethodInfo checkPipeline = typeof(MainWindow).GetMethod("CheckEncounters", BindingFlags.Instance | BindingFlags.NonPublic);
+                    checkPipeline.Invoke(window, new object[] { new MiniFrame(rendered, 1120) });
+                    Require(((HashSet<string>)MainField("previousChallengeChecks").GetValue(window)).Contains(pipeline.Id), "首帧应匹配挑战轮廓和绿勾");
+                    Require(!progress.Completed(map).Contains(pipeline.Id), "完整识别中单帧绿勾不能写入");
+                    checkPipeline.Invoke(window, new object[] { new MiniFrame(rendered, 1160) });
+                    var pipelineReopened = new ProgressStore(path);
+                    Require(pipelineReopened.Load() == null && pipelineReopened.Completed(map).Contains(pipeline.Id),
+                        "完整识别连续绿勾后应持久保存完成状态");
                 }
             }
             finally { if (File.Exists(path)) File.Delete(path); if (Directory.Exists(folder)) Directory.Delete(folder); }
@@ -1049,6 +1762,64 @@ namespace StarbondMap
             finally { File.Delete(backup); File.Delete(local); Directory.Delete(folder); }
         }
 
+        private static void CheckSavedAutomaticRecovery()
+        {
+            string folder = Path.Combine(Path.GetTempPath(), "starbond-recovery-" + Guid.NewGuid().ToString("N"));
+            string local = Path.Combine(folder, "progress.json");
+            const string map = "tc-200000", otherMap = "tc-100000";
+            Directory.CreateDirectory(folder);
+            try
+            {
+                var progress = new ProgressStore(local);
+                string template = Convert.ToBase64String(new byte[IconTemplate.ByteCount]);
+                var entries = new[] { "old-alias", "import-alias", "manual-alias", "unrelated" }.Select(key =>
+                    new { map = map, key = key, label = key, x = 500, y = 500, angle = 0, scale = 1, template = template, stage = (int)EncounterStage.Complete });
+                File.WriteAllText(local, JsonFields.Serializer().Serialize(new { schemaVersion = "starbond-explore-local/1",
+                    sourcePackageVersion = WikiClient.Version, maps = new Dictionary<string, string[]> {
+                        { map, new[] { "import-id" } }, { otherMap, new[] { "other-completed" } } }, encounters = entries }));
+                progress.Load();
+
+                progress.Put(new Encounter(map, "manual-id", "手动", new PointF(500, 500), 0, 1, null, EncounterStage.Complete));
+                var sampledManual = new Encounter(map, "sampled-manual", "手动模板", new PointF(500, 500), 0, 1,
+                    new byte[IconTemplate.ByteCount], EncounterStage.Pending).CompleteManually();
+                progress.Put(sampledManual);
+                var old = progress.Records(map).Single(record => record.Key == "old-alias");
+                var imported = progress.Records(map).Single(record => record.Key == "import-alias");
+                var manualAlias = progress.Records(map).Single(record => record.Key == "manual-alias");
+                var point = new WikiPoint("new-id", "旧挑战", "challenge", new[] { "old-alias" }, old.Location, "挑战");
+                var match = typeof(MainWindow).GetMethod("MatchesEncounterPoint", BindingFlags.Static | BindingFlags.NonPublic);
+                var keys = typeof(MainWindow).GetMethod("RecoveryKeys", BindingFlags.Static | BindingFlags.NonPublic);
+                Require((bool)match.Invoke(null, new object[] { old, point }), "旧存档别名应能找到当前点位");
+                var reveal = (string[])keys.Invoke(null, new object[] { old, point });
+                Require(new HashSet<string>(reveal).SetEquals(new[] { "new-id", "old-alias" }), "恢复须同时识别当前 ID 与旧别名");
+                Require(!progress.RestoreAutomaticCompletion(imported, new[] { "import-alias", "import-id" }) &&
+                    !progress.RestoreAutomaticCompletion(manualAlias, new[] { "manual-alias", "manual-id" }) &&
+                    !progress.RestoreAutomaticCompletion(sampledManual, new[] { "sampled-manual" }),
+                    "导入记录、手动标记及手动完成的样本都必须保留");
+                progress.RememberMinimapVisibility(map, reveal.Concat(new[] { "unrelated" }), new string[0]);
+                progress.SaveMinimapVisibility();
+                byte[] before = File.ReadAllBytes(local);
+                bool failed = false;
+                using (var locked = File.Open(local, FileMode.Open, FileAccess.Read, FileShare.Read))
+                {
+                    try { progress.RestoreAutomaticCompletion(old, reveal, point.Id); }
+                    catch (IOException) { failed = true; }
+                }
+                Require(failed && before.SequenceEqual(File.ReadAllBytes(local)) && progress.Records(map).Contains(old) &&
+                    reveal.All(progress.HiddenOnMinimap(map).Contains), "写失败须回滚已完成与隐藏状态");
+                Require(progress.RestoreAutomaticCompletion(old, reveal, point.Id) && !progress.RestoreAutomaticCompletion(old, reveal, point.Id),
+                    "只能恢复仍有效的选中记录");
+                var reopened = new ProgressStore(local);
+                reopened.Load();
+                var restored = reopened.Records(map).Single(record => record.Key == "old-alias");
+                Require(restored.Stage == EncounterStage.Registered && restored.IgnoreChallengeCheck && restored.WikiPointKey == point.Id &&
+                    reopened.HiddenOnMinimap(map).SetEquals(new[] { "unrelated" }) &&
+                    reopened.Completed(map).SetEquals(new[] { "import-id", "import-alias", "manual-id", "manual-alias", "unrelated", "sampled-manual" }) &&
+                    reopened.Completed(otherMap).SetEquals(new[] { "other-completed" }), "重启应仅恢复选中的点，并保留同图及其他地图现有进度");
+            }
+            finally { Directory.Delete(folder, true); }
+        }
+
         private static void CheckCaptureQueue()
         {
             var queue = new CaptureQueue();
@@ -1089,6 +1860,8 @@ namespace StarbondMap
                 EncounterStage.Pending, sibling.Id);
             var local = new Encounter(region, "local-unlinked", "本机登记奇遇", new PointF(4270, 4280), .1, 2.1, sample,
                 EncounterStage.Registered);
+            var unmatched = new Encounter(region, "local-unmatched", "旧点位待核对", new PointF(4020, 3910), .1, 2.1, sample,
+                EncounterStage.Pending, "unmatched-wiki-key");
             Directory.CreateDirectory(folder);
             try
             {
@@ -1098,20 +1871,19 @@ namespace StarbondMap
                     const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
                     Type main = typeof(MainWindow);
                     MethodInfo select = main.GetMethod("SelectSection", flags), pick = main.GetMethod("PickMap", flags),
-                        refresh = main.GetMethod("RefreshRecords", flags), click = typeof(Control).GetMethod("OnClick", flags);
+                        refresh = main.GetMethod("RefreshEncounterProgress", flags), click = typeof(Control).GetMethod("OnClick", flags);
                     object encounter = Enum.Parse(main.GetNestedType("Section", BindingFlags.NonPublic), "Encounter");
                     var atlas = (AtlasView)MainField("atlas").GetValue(window);
                     var progress = (ProgressStore)MainField("progress").GetValue(window);
                     var complete = (Button)MainField("completeOnMap").GetValue(window);
                     var undo = (Button)MainField("undo").GetValue(window);
-                    var records = (ListBox)MainField("records").GetValue(window);
                     var status = (Label)MainField("progressStatus").GetValue(window);
-                    var hidden = (CheckBox)MainField("showHiddenEncounters").GetValue(window);
                     var points = new[] { target, sibling, anchor, overlappingAnchor };
                     progress.Load();
                     progress.RememberMinimapVisibility(region, new[] { target.Id }, new string[0]);
                     progress.Put(linked);
                     progress.Put(local);
+                    progress.Put(unmatched);
                     MainField("storeReady").SetValue(window, true);
                     MainField("currentMap").SetValue(window, map);
                     MainField("points").SetValue(window, points);
@@ -1120,24 +1892,19 @@ namespace StarbondMap
                     var handle = window.Handle;
                     main.GetMethod("ShowLayout", flags).Invoke(window, new object[] { Rectangle.Empty });
                     atlas.Points = points;
-                    atlas.SetMap(map, CancellationToken.None, progress.HiddenOnMinimap(region));
+                    atlas.SetMap(map, CancellationToken.None);
                     atlas.Zoom(3);
                     select.Invoke(window, new[] { encounter });
-                    refresh.Invoke(window, new object[] { null });
+                    refresh.Invoke(window, null);
+                    Require(atlas.ShowsLocalEncounter(unmatched) && !atlas.ShowsLocalEncounter(linked),
+                        "旧关联点缺失时仍保留本机标记，有当前 Wiki 标点时避免重复");
 
                     pick.Invoke(window, new object[] { anchor.Location });
                     Require(!complete.Enabled, "传送点不能进入完成操作");
                     pick.Invoke(window, new object[] { target.Location });
-                    Require(!complete.Enabled && atlas.TemporarilyHidden(target), "暂隐藏点默认不可选");
-                    hidden.Checked = true;
-                    pick.Invoke(window, new object[] { target.Location });
                     Require(complete.Enabled && atlas.Selected == target && atlas.ClientRectangle.Contains(complete.Bounds) &&
                         !progress.Completed(region).Contains(target.Id) && !(bool)MainField("captureEnabled").GetValue(window),
-                        "重新显示后可离线选择，单击点位只选中且按钮位于地图内");
-                    hidden.Checked = false;
-                    click.Invoke(complete, new object[] { EventArgs.Empty });
-                    Require(!complete.Enabled && progress.Completed(region).Count == 0, "隐藏当前选择后不能通过旧按钮提交");
-                    hidden.Checked = true;
+                        "旧隐藏记录的点位仍可离线选择，单击只选中且按钮位于地图内");
                     MethodInfo setAir = main.GetMethod("SetAirMarking", flags);
                     setAir.Invoke(window, new object[] { true });
                     pick.Invoke(window, new object[] { target.Location });
@@ -1165,17 +1932,17 @@ namespace StarbondMap
                     Require(JsonFields.String(JsonFields.Parse(File.ReadAllBytes(path)), "schemaVersion") == "starbond-explore-local/2",
                         "有手动记录时应用受保护的新版格式，避免旧程序静默丢弃");
                     var kinds = (EncounterFilterTile[])MainField("encounterKinds").GetValue(window);
-                    Require(kinds[0].CountText == "1/2" && undo.Enabled && records.SelectedItem.ToString().Contains("手动已完成"),
-                        "新完成状态应更新统计并选中可撤销记录");
+                    Require(kinds[0].CountText == "1/2" && undo.Enabled && undo.AccessibleDescription.Contains(target.Name),
+                        "新完成状态应更新统计，并且撤销按钮对应这次标记");
 
                     using (var locked = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read))
                         click.Invoke(undo, new object[] { EventArgs.Empty });
-                    Require(progress.Completed(region).Contains(target.Id) && atlas.TemporarilyHidden(target) &&
-                        status.Text.Contains("撤销失败"), "撤销写入失败须同时保留完成状态和临时显隐");
+                    Require(progress.Completed(region).Contains(target.Id) && !atlas.PointShown(target) &&
+                        undo.Enabled && status.Text.Contains("撤销失败"), "撤销写入失败须保留完成状态、临时显隐和重试入口");
                     click.Invoke(undo, new object[] { EventArgs.Empty });
                     reopened.Load();
                     Require(reopened.Completed(region).Count == 0 && !reopened.HiddenOnMinimap(region).Contains(target.Id) &&
-                        atlas.NearestPoint(target.Location) == target && kinds[0].CountText == "0/2",
+                        atlas.NearestPoint(target.Location) == target && kinds[0].CountText == "0/2" && !undo.Enabled,
                         "撤销须清除手动记录和目标的临时隐藏，并立即恢复点位");
 
                     pick.Invoke(window, new object[] { sibling.Location });
@@ -1193,7 +1960,9 @@ namespace StarbondMap
                         "撤销后应恢复待核对状态和原识别设置");
 
                     pick.Invoke(window, new object[] { local.Location });
-                    Require(complete.Enabled && atlas.SelectedLocal == local, "已画在地图上的本机登记点也能选中");
+                    Require(complete.Enabled && atlas.SelectedLocal == local &&
+                        ((Label)MainField("encounterImageName").GetValue(window)).Text == local.Label,
+                        "已画在地图上的本机登记点也能选中，并显示自己的图片区");
                     click.Invoke(complete, new object[] { EventArgs.Empty });
                     Require(atlas.PickLocalEncounter(local.Location) == null && progress.Completed(region).Contains(local.Key),
                         "完成本机登记点后应隐藏其图标");
@@ -1203,16 +1972,276 @@ namespace StarbondMap
                     File.WriteAllText(backup, "{\"schemaVersion\":\"azpr-public-map-progress/1\",\"sourcePackageVersion\":\"3217420\"," +
                         "\"maps\":{\"tc-100000\":[\"region-explore:test-goal\"]}}");
                     progress.Import(backup);
-                    refresh.Invoke(window, new object[] { target.Id });
+                    refresh.Invoke(window, null);
                     click.Invoke(undo, new object[] { EventArgs.Empty });
                     Require(progress.Imported(region, shared) && atlas.IsCompleted(target) && atlas.IsCompleted(sibling) &&
-                        !progress.Records(region).Any(r => r.Key == target.Id), "撤销手动记录须保留随后导入的共享完成键");
+                        !progress.Records(region).Any(r => r.Key == target.Id) && progress.Completed(region).Contains(local.Key),
+                        "撤销只处理最近的手动标记，须保留随后导入的共享完成键及之前的手动点");
                 }
             }
             finally
             {
                 if (File.Exists(path)) File.Delete(path);
                 if (File.Exists(backup)) File.Delete(backup);
+                Directory.Delete(folder);
+            }
+        }
+
+        private static void CheckEncounterWorkspace()
+        {
+            const BindingFlags instance = BindingFlags.Instance | BindingFlags.NonPublic;
+            const BindingFlags statics = BindingFlags.Static | BindingFlags.NonPublic;
+            var main = typeof(MainWindow);
+            string folder = Path.Combine(Path.GetTempPath(), "starbond-encounter-workspace-" + Guid.NewGuid().ToString("N"));
+            string path = Path.Combine(folder, "progress.json"), settings = Path.Combine(folder, "map-tools.json");
+            string imagePath = null;
+            Directory.CreateDirectory(folder);
+            try
+            {
+                File.WriteAllText(settings, "{\"schemaVersion\":\"starbond-map-tools/1\",\"sourcePackageVersion\":\"3217420\"," +
+                    "\"starLevel\":32,\"catches\":{},\"aerial\":[]}");
+                var state = new MapToolState(settings);
+                state.Load();
+                Require(state.GuideHotkey == Keys.F7 && state.StarLevel == 32, "缺少快捷键的旧设置应默认使用 F7");
+                Keys shortcut = Keys.Control | Keys.Shift | Keys.D4;
+                var legacy = JsonFields.Parse(File.ReadAllBytes(settings));
+                legacy["encounterHotkey"] = (int)shortcut;
+                File.WriteAllText(settings, JsonFields.Serializer().Serialize(legacy));
+                state.Load();
+                Require(state.GuideHotkey == shortcut, "旧版仅设置奇遇快捷键时，应沿用已自定义的组合");
+                legacy["chipoHotkey"] = (int)Keys.F7;
+                File.WriteAllText(settings, JsonFields.Serializer().Serialize(legacy));
+                state.Load();
+                Require(state.GuideHotkey == shortcut, "旧版奇波键为默认 F7 时，应优先保留自定义的奇遇键");
+                legacy["chipoHotkey"] = (int)Keys.G;
+                File.WriteAllText(settings, JsonFields.Serializer().Serialize(legacy));
+                state.Load();
+                Require(state.GuideHotkey == Keys.G, "两项旧设置均存在时，应沿用原奇波快捷键");
+                state.SetAerial("tc-100000", "marker", true);
+                state.SetGuideHotkey(shortcut);
+                var shared = JsonFields.Parse(File.ReadAllBytes(settings));
+                Require((int)shared["guideHotkey"] == (int)shortcut && (int)shared["chipoHotkey"] == (int)shortcut,
+                    "设置共享快捷键后，应同步写入供旧版读取的奇波快捷键");
+                shared["chipoHotkey"] = (int)Keys.G;
+                File.WriteAllText(settings, JsonFields.Serializer().Serialize(shared));
+                state.Load();
+                Require(state.GuideHotkey == shortcut && state.IsAerial("tc-100000", "marker") &&
+                    EncounterShortcut.Display(shortcut) == "Ctrl+Shift+4" && EncounterShortcut.MatchesMessage(shortcut, (0x34 << 16) | 6) &&
+                    !EncounterShortcut.MatchesMessage(shortcut, (0x34 << 16) | 2) &&
+                    !EncounterShortcut.IsValid(Keys.Alt | Keys.F4, true) && !EncounterShortcut.IsValid(Keys.Control | Keys.F12, true),
+                    "共享快捷键应保存组合键，屏蔽无效和系统保留的组合");
+                Require(EncounterShortcut.Display(Keys.G) == "G" &&
+                    EncounterShortcut.MatchesMessage(Keys.G, (long)Keys.G << 16) &&
+                    !EncounterShortcut.MatchesMessage(Keys.G, ((long)Keys.G << 16) | 2) &&
+                    EncounterShortcut.IsValid(Keys.D0, true) && EncounterShortcut.IsValid(shortcut, true) &&
+                    !EncounterShortcut.IsValid(Keys.F8, true) && !EncounterShortcut.IsValid(Keys.F12, true),
+                    "共享快捷键支持字母和数字单键，并保留扫描停止和系统键");
+                state.SetGuideHotkey(Keys.None);
+                state.Load();
+                Require(state.GuideHotkey == Keys.None, "停用共享快捷键后重开仍应停用");
+                var malformed = JsonFields.Parse(File.ReadAllBytes(settings));
+                malformed["guideHotkey"] = "无效共享键";
+                malformed["encounterHotkey"] = "旧版无效值";
+                malformed["chipoHotkey"] = (int)Keys.F8;
+                File.WriteAllText(settings, JsonFields.Serializer().Serialize(malformed));
+                state.Load();
+                Require(state.GuideHotkey == Keys.F7 &&
+                    state.StarLevel == 32 && state.IsAerial("tc-100000", "marker"),
+                    "无效的快捷键字段应回退到默认值，并保留其他本机设置");
+
+                using (var window = new MainWindow(path))
+                {
+                    string id = "tc-100000";
+                    var map = new MapDefinition(id, "测试地图", new Size(8192, 8192), null, null, null, 4, 8);
+                    var current = new WikiPoint("test-current", "当前指引", "puzzle", new string[0], new PointF(3920, 4020));
+                    var picked = new WikiPoint("test-picked", "另一个手选点", "puzzle", new string[0], new PointF(4140, 4020));
+                    var points = new[] { current, picked };
+                    var atlas = (AtlasView)MainField("atlas").GetValue(window);
+                    var progress = (ProgressStore)MainField("progress").GetValue(window);
+                    var preview = (PictureBox)MainField("encounterImage").GetValue(window);
+                    var chooseImage = (Button)MainField("chooseEncounterImage").GetValue(window);
+                    var imageName = (Label)MainField("encounterImageName").GetValue(window);
+                    var imageHint = (Label)MainField("encounterImageHint").GetValue(window);
+                    var action = (Button)MainField("completeGuided").GetValue(window);
+                    var undo = (Button)MainField("undo").GetValue(window);
+                    var more = (Button)MainField("toggleEncounterOptions").GetValue(window);
+                    var controls = (Panel)MainField("encounterControls").GetValue(window);
+                    var imagePane = (Panel)MainField("encounterImagePane").GetValue(window);
+                    MethodInfo layout = main.GetMethod("ShowLayout", instance);
+                    window.Size = new Size(1600, 950);
+                    var handle = window.Handle;
+                    layout.Invoke(window, new object[] { Rectangle.Empty });
+                    MainField("storeReady").SetValue(window, true);
+                    MainField("currentMap").SetValue(window, map);
+                    MainField("points").SetValue(window, points);
+                    MainField("encounterPoints").SetValue(window, points);
+                    atlas.SetMap(map, CancellationToken.None);
+                    atlas.Points = points;
+                    PointF player = new PointF(3950, 4000);
+                    atlas.Fix(player, 2.273, true);
+                    var lockedPosition = new Similarity(1, 0, player.X - MiniFrame.Center.X, player.Y - MiniFrame.Center.Y);
+                    MainField("tracking").SetValue(window, lockedPosition);
+                    var frame = FromRaster(TestRaster(), new PointF(340, 390), 2.273, 0, AppClock.Now);
+                    MainField("latest").SetValue(window, frame);
+                    MainField("lastSuccessfulCapture").SetValue(window, frame.Tick);
+
+                    var priorRecord = new Encounter(id, "local-prior", current.Name, current.Location, 0, 1,
+                        new byte[IconTemplate.ByteCount], EncounterStage.Registered, current.Id);
+                    progress.Put(priorRecord);
+                    main.GetMethod("RefreshEncounterProgress", instance).Invoke(window, null);
+                    var makePath = main.GetMethod("EncounterImagePath", instance);
+                    imagePath = (string)makePath.Invoke(window, new object[] { id, priorRecord.Key });
+                    string foreignPath = (string)makePath.Invoke(window, new object[] { "tc-101000", priorRecord.Key });
+                    Require(imagePath != foreignPath && imagePath != (string)makePath.Invoke(window, new object[] { id, picked.Id }),
+                        "图片应按地图与精确点位隔离");
+                    using (var bytes = new MemoryStream())
+                    using (var image = new Bitmap(64, 32))
+                    {
+                        image.Save(bytes, System.Drawing.Imaging.ImageFormat.Png);
+                        main.GetMethod("SaveEncounterImage", statics).Invoke(null, new object[] { imagePath, bytes.ToArray() });
+                    }
+
+                    main.GetMethod("SelectSection", instance).Invoke(window, new[] { Enum.Parse(MainField("section").FieldType, "Encounter") });
+                    layout.Invoke(window, new object[] { Rectangle.Empty });
+                    Require(imagePane.Left > controls.Right && imagePane.Top == controls.Top &&
+                        controls.Controls.Find("encounterActions", false).Single().Bottom <= controls.Bottom,
+                        "宽窗口应能在左侧操作，并在同一行显示右侧的奇遇图片");
+                    Require(action.Enabled && !undo.Enabled && atlas.GuideTarget == current &&
+                        imageName.Text == current.Name && preview.Image != null && preview.Image.Size == new Size(64, 32) &&
+                        chooseImage.Text == "更换图片",
+                        "本机记录关联到 Wiki 后，当前指引仍能找到原来为它保存的图片");
+                    main.GetMethod("PickMap", instance).Invoke(window, new object[] { picked.Location });
+                    string hint = ((Label)MainField("encounterHint").GetValue(window)).Text;
+                    Require(atlas.Selected == picked && atlas.GuideTarget == current && imageName.Text == picked.Name &&
+                        preview.Image == null && imageHint.Text.Contains("没有图片") && hint.Contains(current.Name) && hint.Contains(picked.Name),
+                        "手选点可查看自己的图片，界面仍提示实际指引的另一个目标");
+
+                    string addedPath = (string)makePath.Invoke(window, new object[] { id, picked.Id });
+                    var photoTimer = (System.Windows.Forms.Timer)MainField("windowPulse").GetValue(window);
+                    MethodInfo tickPhoto = typeof(System.Windows.Forms.Timer).GetMethod("OnTick", instance);
+                    Action refreshPhoto = () =>
+                    {
+                        MainField("nextEncounterImageCheck").SetValue(window, 0L);
+                        tickPhoto.Invoke(photoTimer, new object[] { EventArgs.Empty });
+                    };
+                    try
+                    {
+                        File.Copy(imagePath, addedPath);
+                        refreshPhoto();
+                        Require(atlas.Selected == picked && preview.Image != null && preview.Image.Size == new Size(64, 32),
+                            "外部导入配图后，当前点位应原地刷新");
+                        using (var replacement = new Bitmap(80, 40))
+                        using (var bytes = new MemoryStream())
+                        {
+                            replacement.Save(bytes, System.Drawing.Imaging.ImageFormat.Png);
+                            main.GetMethod("SaveEncounterImage", statics).Invoke(null, new object[] { addedPath, bytes.ToArray() });
+                        }
+                        refreshPhoto();
+                        Require(atlas.Selected == picked && preview.Image.Size == new Size(80, 40),
+                            "外部替换配图后，应原地显示新图片");
+                    }
+                    finally { File.Delete(addedPath); }
+
+                    main.GetMethod("CompleteCurrentEncounter", instance).Invoke(window, null);
+                    Require(progress.Completed(id).SetEquals(new[] { picked.Id }) && atlas.GuideTarget == current &&
+                        action.Text.Contains("F7"), "完成当前点应优先处理手选点，并在按钮显示共享的 F7");
+                    main.GetMethod("UndoLastEncounterCompletion", instance).Invoke(window, null);
+                    main.GetMethod("PickMap", instance).Invoke(window, new object[] { picked.Location });
+
+                    MethodInfo complete = main.GetMethod("CompleteGuidedEncounter", instance);
+                    MainField("sceneChangePending").SetValue(window, true);
+                    main.GetMethod("UpdateMapGuide", instance).Invoke(window, null);
+                    complete.Invoke(window, null);
+                    Require(progress.Completed(id).Count == 0 && atlas.GuideTarget == null && !action.Enabled &&
+                        ((Label)MainField("encounterHint").GetValue(window)).Text.Contains("场景切换"),
+                        "传送加载期间应暂停显示指引及完成按钮，同时保留手选点");
+                    MainField("sceneChangePending").SetValue(window, false);
+                    main.GetMethod("UpdateMapGuide", instance).Invoke(window, null);
+                    complete.Invoke(window, null);
+                    Require(progress.Completed(id).SetEquals(new[] { current.Id }) && atlas.GuideTarget == picked &&
+                        undo.Enabled && undo.AccessibleDescription.Contains(current.Name) &&
+                        ((Label)MainField("manualCompletionStatus").GetValue(window)).Text.Contains(current.Name),
+                        "完成操作应保存正在指引的点，再切到下一个目标，并显示可撤销的点名");
+                    main.GetMethod("UndoLastEncounterCompletion", instance).Invoke(window, null);
+                    Require(progress.Completed(id).Count == 0 && atlas.GuideTarget == current && !undo.Enabled,
+                        "一次撤销应恢复刚完成的点和最近指引");
+                    MainField("lastSuccessfulCapture").SetValue(window, long.MinValue / 2);
+                    complete.Invoke(window, null);
+                    Require(progress.Completed(id).Count == 0, "过期画面不可完成指引点");
+
+                    window.Size = new Size(560, 680);
+                    layout.Invoke(window, new object[] { Rectangle.Empty });
+                    Require(imagePane.Top >= controls.Bottom && imagePane.Left == controls.Left && imagePane.Width == controls.Width,
+                        "窄窗口应把图片放在功能区下方，保持完整宽度");
+                    int collapsedHeight = controls.Height;
+                    MethodInfo click = typeof(Control).GetMethod("OnClick", instance);
+                    Require(!(bool)MainField("encounterOptionsOpen").GetValue(window) && more.Text == "更多奇遇选项" &&
+                        action.Parent == undo.Parent && undo.Parent == more.Parent, "默认收起次级动作并保留完成和撤销入口");
+                    click.Invoke(more, new object[] { EventArgs.Empty });
+                    Control options = controls.Controls.Find("encounterOptions", false).Single();
+                    Require((bool)MainField("encounterOptionsOpen").GetValue(window) && more.Text == "收起奇遇选项" &&
+                        controls.Height > collapsedHeight && imagePane.Top >= controls.Bottom &&
+                        new[] { "onlyAerial", "markAir", "encounterHotkey", "register", "importedButton" }
+                            .Select(name => (Control)MainField(name).GetValue(window)).All(control => control.Parent == options &&
+                                !string.IsNullOrEmpty(control.AccessibilityObject.Name)),
+                        "窄布局展开后应容纳次级动作和可访问名称，并保持图片区不重叠");
+                    click.Invoke(more, new object[] { EventArgs.Empty });
+                    Require(controls.Height == collapsedHeight, "再次收起应恢复空间");
+
+                    var expand = (Button)MainField("expandMap").GetValue(window);
+                    var surface = (Control)MainField("mapSurface").GetValue(window);
+                    window.Size = window.MinimumSize;
+                    foreach (string feature in new[] { "Encounter", "Chipo", "FavoriteChipo" })
+                    {
+                        main.GetMethod("SelectSection", instance).Invoke(window, new[] { Enum.Parse(MainField("section").FieldType, feature) });
+                        click.Invoke(expand, new object[] { EventArgs.Empty });
+                        layout.Invoke(window, new object[] { Rectangle.Empty });
+                        Require(surface.Height >= 160 && surface.Width >= 400, "最小窗口展开地图时保留可操作空间 " + feature);
+                        click.Invoke(expand, new object[] { EventArgs.Empty });
+                    }
+                    var operations = (Control)MainField("operations").GetValue(window);
+                    window.ClientSize = new Size(784, 529);
+                    click.Invoke(expand, new object[] { EventArgs.Empty });
+                    layout.Invoke(window, new object[] { Rectangle.Empty });
+                    int previousToolsHeight = operations.Height;
+                    window.ClientSize = new Size(784, 530);
+                    layout.Invoke(window, new object[] { Rectangle.Empty });
+                    Require(operations.Height >= previousToolsHeight && surface.Height >= 160,
+                        "拉高展开窗口时应保留已有的功能区和地图空间");
+                    click.Invoke(expand, new object[] { EventArgs.Empty });
+
+                    main.GetMethod("SelectSection", instance).Invoke(window, new[] { Enum.Parse(MainField("section").FieldType, "Encounter") });
+                    const string bundledPoint = "worldmap_100.json:300044";
+                    string overridePath = (string)makePath.Invoke(window, new object[] { id, bundledPoint });
+                    main.GetMethod("ShowEncounterImage", instance).Invoke(window, new object[] { id, bundledPoint, "乌咪", null });
+                    Require(!File.Exists(overridePath) && preview.Image != null && preview.Image.Size == new Size(344, 325),
+                        "干净存档应显示内置奇遇图");
+                    try
+                    {
+                        File.Copy(imagePath, overridePath);
+                        refreshPhoto();
+                        Require(preview.Image != null && preview.Image.Size == new Size(64, 32), "个人配图应优先于内置图");
+                        File.WriteAllBytes(overridePath, new byte[] { 1, 2, 3 });
+                        refreshPhoto();
+                        Require(preview.Image != null && preview.Image.Size == new Size(344, 325),
+                            "个人图片无法解码时应还能查看内置图");
+                    }
+                    finally { File.Delete(overridePath); }
+                    refreshPhoto();
+                    Require(preview.Image != null && preview.Image.Size == new Size(344, 325), "移除个人图片后应恢复内置图");
+                }
+            }
+            finally
+            {
+                if (imagePath != null && File.Exists(imagePath))
+                {
+                    File.Delete(imagePath);
+                    string mapFolder = Path.GetDirectoryName(imagePath);
+                    Directory.Delete(mapFolder);
+                    Directory.Delete(Path.GetDirectoryName(mapFolder));
+                }
+                File.Delete(path);
+                File.Delete(settings);
                 Directory.Delete(folder);
             }
         }
@@ -1276,7 +2305,7 @@ namespace StarbondMap
                 MainField("currentMap").SetValue(window, map);
                 MainField("points").SetValue(window, new WikiPoint[0]);
                 MainField("raster").SetValue(window, raster);
-                atlas.SetMap(map, CancellationToken.None, null);
+                atlas.SetMap(map, CancellationToken.None);
                 atlas.SetBounds(0, 0, 440, 360);
                 atlas.Zoom(4);
                 atlas.Follow = false;
@@ -1332,6 +2361,20 @@ namespace StarbondMap
                 foreach (MapDefinition map in WikiClient.LoadCatalog(CancellationToken.None))
                     using (MapRaster loaded = WikiClient.LoadRaster(map, CancellationToken.None))
                         Require(loaded.MissingTiles == 0, "发布包底图不完整 " + map.Name);
+                var newbud = WikiClient.LoadCatalog(CancellationToken.None).Single(map => map.Id == "tc-100000");
+                string[] pointIds = WikiClient.LoadPoints(newbud, CancellationToken.None)
+                    .Where(point => point.Feature != WikiFeature.None).Select(point => point.Id).Distinct().ToArray();
+                MethodInfo fileName = typeof(MainWindow).GetMethod("EncounterImageFileName", BindingFlags.Static | BindingFlags.NonPublic);
+                using (Stream photos = typeof(MainWindow).Assembly.GetManifestResourceStream("StarbondMap.EncounterImages.zip"))
+                {
+                    Require(photos != null, "发布包应随附内置奇遇配图");
+                    using (var archive = new ZipArchive(photos, ZipArchiveMode.Read))
+                    {
+                        Require(archive.Entries.Count == pointIds.Length && pointIds.All(id =>
+                            archive.GetEntry(newbud.Id + "/" + (string)fileName.Invoke(null, new object[] { id })) != null),
+                            "新芽山谷每个奇遇点应恰有一张内置配图");
+                    }
+                }
             }
             finally
             {
@@ -1371,6 +2414,15 @@ namespace StarbondMap
 
             MapDefinition[] maps = WikiClient.LoadCatalog(CancellationToken.None);
             WikiPoint[] valley = WikiClient.LoadPoints(maps.Single(map => map.Id == "tc-100000"), CancellationToken.None);
+            WikiPoint boar = valley.Single(point => point.Id == "worldmap_100.json:200507");
+            ChipoSpecies boarSpecies = catalog.Single(entry => entry.Id == "500231");
+            Require(boar.ChipoStoryCondition == "狼的指引" &&
+                valley.Single(point => point.Id == "worldmap_100.json:200508").ChipoStoryCondition == "迫近的阴影" &&
+                valley.Single(point => point.Id == "worldmap_100.json:200965").ChipoStoryCondition == "森与雾之庭" &&
+                ChipoSpawnStory.Describe(boarSpecies, boar, new MainStoryProgress("狼的指引", null)).Contains("当前主线") &&
+                ChipoSpawnStory.Describe(catalog.Single(entry => entry.Id == "500360"), boar, null) == null &&
+                ChipoSpawnStory.Describe(catalog.Single(entry => entry.Id == "500537"), null, null).Contains("丰饶谷地挑战"),
+                "公测剧情提示应绑定到正确点位和奇波，挑战提示应明确适用入口");
             WikiPoint[] candidates = valley.Where(point => point.ChipoIds.Contains("500220")).ToArray();
             Require(candidates.Length == 10 && candidates.All(point => point.ConditionalSpawnFor("500220") && point.Id.Contains(":path:")) &&
                 candidates.Any(point => Similarity.Distance(point.Location, new PointF(3150.6822f, 4895.0321f)) < .1),
@@ -1395,24 +2447,65 @@ namespace StarbondMap
                 var status = (Label)MainField("chipoStatus").GetValue(window);
                 const int expectedWideCount = 8;
                 int wideWidth = Math.Max(150, Theme.DetailFont.Height * 9) * expectedWideCount + 12;
-                sizePane.Invoke(window, new object[] { wideWidth, 120 });
+                sizePane.Invoke(window, new object[] { wideWidth, 240 });
                 Size wide = tiles.Controls.OfType<ChipoCard>().First().Size;
                 Require(wide.Width >= 144 && wide.Height >= 150 && tiles.Controls.Count == expectedWideCount && status.Text == "",
                     "宽屏图鉴应保持红框卡片尺寸并排满可用宽度");
+                MainField("liveRewardReadState").SetValue(window, "实时计数已读到游戏画面，等待奖励提示");
+                typeof(MainWindow).GetMethod("ShowChipoStatus", BindingFlags.Instance | BindingFlags.NonPublic).Invoke(window, null);
+                Require(status.Text.Length == 0 && tiles.Controls.OfType<ChipoCard>().Any(card => card.AccessibleName.Contains("进度未知")),
+                    "后台正常等待不应占状态行，无读数的有奖励奇波显示未知");
+                var options = (ContextMenuStrip)MainField("chipoOptionsMenu").GetValue(window);
+                Require(options.Items.Cast<ToolStripItem>().Any(item => item.Text == "应用历史档案…") &&
+                    ((Button)MainField("editCaught").GetValue(window)).Text == "修正次数" &&
+                    ((Button)MainField("completeChipoSpawn").GetValue(window)).Text.Contains("F7"),
+                    "历史档案应移入菜单，主界面应区分修正次数和 F7 路线");
+                MethodInfo dock = typeof(MainWindow).GetMethod("ShowDockStatus", BindingFlags.Instance | BindingFlags.NonPublic);
+                var gameStatus = (Label)MainField("gameStatus").GetValue(window);
+                const string fullDockStatus = "游戏已停靠 · 1280×720";
+                dock.Invoke(window, new object[] { fullDockStatus });
+                Require(gameStatus.Text == "游戏已停靠" && gameStatus.AccessibleDescription == fullDockStatus,
+                    "停靠分辨率移到游戏状态详情");
+                dock.Invoke(window, new object[] { GameWindow.DockLayerUnavailable });
+                Require(gameStatus.Text == GameWindow.DockLayerUnavailable && gameStatus.AccessibleDescription == null,
+                    "停靠错误应显示完整原文，清除先前的成功详情");
                 object selected = tiles.Controls.OfType<ChipoCard>().Last().Tag;
                 MainField("chosenChipo").SetValue(window, selected);
-                sizePane.Invoke(window, new object[] { (wide.Width + 6) * 2 + 10, 120 });
-                Require(tiles.Controls.Count == 2 && tiles.Controls.OfType<ChipoCard>().All(card => card.Size == wide) &&
+                sizePane.Invoke(window, new object[] { (wide.Width + 6) * 2 + 10, 240 });
+                Require(tiles.Controls.Count == 2 && tiles.Controls.OfType<ChipoCard>().All(
+                    card => card.Width == wide.Width && card.Height <= wide.Height) &&
                     tiles.Controls.OfType<ChipoCard>().Any(card => card.Tag == selected),
                     "窗口缩窄应减少每页卡片数并保留当前选择");
+                sizePane.Invoke(window, new object[] { 478, 180 });
+                var compactToolbar = (TableLayoutPanel)MainField("chipoToolbar").GetValue(window);
+                Require(compactToolbar.Controls["chipoFilters"].Controls["chipoPager"] != null &&
+                    compactToolbar.Height + tiles.Controls.OfType<ChipoCard>().First().Height <= 180,
+                    "较窄并排栏应把分页放入筛选区并完整显示首屏卡片");
                 sizePane.Invoke(window, new object[] { 260, 120 });
                 var toolbar = (TableLayoutPanel)MainField("chipoToolbar").GetValue(window);
                 Control pager = toolbar.Controls["chipoPager"];
                 Require(toolbar.GetRow(pager) == 1 && toolbar.RowStyles[1].Height >= pager.GetPreferredSize(Size.Empty).Height,
                     "窄窗分页按钮应使用独立且高度充足的一行");
                 MainField("scannerProblem").SetValue(window, "扫描记录读取失败");
+                MainField("liveRewardStatus").SetValue(window, "最近更新奇波 · 剩 1 次");
                 typeof(MainWindow).GetMethod("ShowChipoStatus", BindingFlags.Instance | BindingFlags.NonPublic).Invoke(window, null);
-                Require(status.Text == "扫描记录读取失败", "底部仍应提示扫描错误");
+                Require(status.Text == "扫描记录读取失败", "扫描错误应覆盖旧的实时成功提示");
+                MainField("chosenChipo").SetValue(window, boarSpecies);
+                MainField("chosenSpawn").SetValue(window, boar);
+                typeof(MainWindow).GetMethod("ShowChipoStatus", BindingFlags.Instance | BindingFlags.NonPublic).Invoke(window, null);
+                var storyHint = (Label)MainField("chipoStoryHint").GetValue(window);
+                Require(storyHint.Text.Contains("狼的指引") && status.Text == "扫描记录读取失败",
+                    "选择任务关联点时应显示独立剧情提示并保留扫描状态");
+                const int dockedWidth = 1872;
+                sizePane.Invoke(window, new object[] { dockedWidth, 260 });
+                int compactPaneHeight = toolbar.Height + status.Height + storyHint.Height + 110;
+                sizePane.Invoke(window, new object[] { dockedWidth, compactPaneHeight });
+                var pane = (Control)MainField("chipoPane").GetValue(window);
+                Require(pane.Height == compactPaneHeight && tiles.Controls.OfType<ChipoCard>().First().Height == 110,
+                    "矮并排栏应缩小卡片而不是挤掉筛选和两行状态");
+                MainField("chosenSpawn").SetValue(window, null);
+                typeof(MainWindow).GetMethod("ShowChipoStatus", BindingFlags.Instance | BindingFlags.NonPublic).Invoke(window, null);
+                Require(storyHint.Text.Length == 0, "移开目标后不得保留上个点位的剧情提示");
             }
         }
 
@@ -1462,6 +2555,171 @@ namespace StarbondMap
                 Require(portraitPixel != fallback && portraitPixel != Theme.Canvas.ToArgb() &&
                     atlas.PickGuideMarker(point.Location) == point, "地图应在标记上绘制头像，并仍允许选择该点");
             }
+        }
+
+        private static void CheckChipoCaptureRoute()
+        {
+            string folder = Path.Combine(Path.GetTempPath(), "starbond-capture-test-" + Guid.NewGuid().ToString("N"));
+            try
+            {
+                MapDefinition[] maps = WikiClient.LoadCatalog(CancellationToken.None);
+                MapDefinition map = maps.Single(item => item.Id == "tc-100000");
+                MapDefinition otherMap = maps.Single(item => item.Id == "tc-101000");
+                ChipoSpecies[] catalog = WikiClient.LoadChipoCatalog(CancellationToken.None);
+                ChipoSpecies first = catalog.Single(item => item.Id == "500023");
+                ChipoSpecies second = catalog.Single(item => item.Id == "500297");
+                var speciesIds = new[] { first.Id, second.Id };
+                var near = new WikiPoint("near", "近处", "monster", new string[0], new PointF(100, 150), chipoIds: speciesIds);
+                var far = new WikiPoint("far", "远处", "monster", new string[0], new PointF(300, 150), chipoIds: speciesIds);
+                string progress = Path.Combine(folder, "progress.json");
+                using (var window = new MainWindow(progress))
+                {
+                    const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
+                    Action<string, object[]> call = (method, args) => typeof(MainWindow).GetMethod(method, flags).Invoke(window, args);
+                    MethodInfo clickEmptyAction = typeof(Control).GetMethod("OnClick", flags);
+                    var atlas = (AtlasView)MainField("atlas").GetValue(window);
+                    var state = (MapToolState)MainField("mapTools").GetValue(window);
+                    var tabs = (Button[])MainField("sectionButtons").GetValue(window);
+                    var pending = (CheckBox)MainField("pendingChipos").GetValue(window);
+                    var favorites = (CheckBox)MainField("favoriteChiposOnly").GetValue(window);
+                    var completeSpawn = (Button)MainField("completeChipoSpawn").GetValue(window);
+                    var section = MainField("section");
+                    atlas.SetMap(map, CancellationToken.None);
+                    state.SetCaught(first.Id, 2);
+                    MainField("mapToolsReady").SetValue(window, true);
+                    MainField("chipoCatalog").SetValue(window, catalog);
+                    MainField("currentMap").SetValue(window, map);
+                    MainField("points").SetValue(window, new[] { near, far });
+                    Require(tabs.Skip(2).Select(tab => tab.Text).SequenceEqual(new[] { "奇遇与收集", "图鉴与星结", "收藏与刷新点" }),
+                        "功能区应为三项探索任务提供独立入口");
+                    clickEmptyAction.Invoke(tabs[3], new object[] { EventArgs.Empty });
+                    Require(section.GetValue(window).ToString() == "Chipo" && pending.Checked && !favorites.Checked &&
+                        completeSpawn.Text.Contains("F7"), "图鉴入口默认进入待补齐，并显示共享快捷键");
+                    call("SelectChipo", new object[] { first });
+                    call("ToggleFavoriteChipo", null);
+                    favorites.Checked = true;
+                    Require(((ChipoSpecies[])MainField("chipoView").GetValue(window)).SequenceEqual(new[] { first }),
+                        "只看收藏应按精确物种编号筛选");
+                    var scanner = (Dictionary<string, ScannedChipo>)MainField("scannerProgress").GetValue(window);
+                    scanner[first.Id] = ScannerProgress.Create(first, "completed", 0);
+                    call("RefreshChipoList", null);
+                    var tiles = (Control)MainField("chipoTiles").GetValue(window);
+                    var card = tiles.Controls.OfType<ChipoCard>().Single();
+                    Require(card.AccessibleName.Contains("剩 3 次") && !card.AccessibleName.Contains("已领完") &&
+                        card.AccessibleDescription.Contains("本机手动") && card.AccessibleDescription.Contains("图鉴扫描 · 已领完"),
+                        "手动与扫描冲突时，卡面应展示同一有效读数，详情应保留两种来源");
+                    var search = (TextBox)MainField("chipoQuery").GetValue(window);
+                    search.Text = "测试无匹配名";
+                    Require(tiles.Controls.OfType<Label>().Single().Text.Contains("收藏中没有匹配") && atlas.GuideTarget == near,
+                        "搜索空态应说明收藏无匹配，同时保留已选目标");
+                    Button clearSearch = tiles.Controls.OfType<Button>().Single();
+                    Require(clearSearch.Text == "清除搜索", "无搜索匹配时应显示清除搜索入口");
+                    clickEmptyAction.Invoke(clearSearch, new object[] { EventArgs.Empty });
+                    Require(search.Text.Length == 0 && tiles.Controls.OfType<ChipoCard>().Single().Tag == first && atlas.GuideTarget == near,
+                        "点击清除搜索应恢复收藏结果和原目标");
+                    string settings = Path.Combine(folder, "map-tools.json");
+                    var reopened = new MapToolState(settings);
+                    reopened.Load();
+                    Require(reopened.IsFavoriteChipo(first.Id) && !reopened.IsFavoriteChipo(second.Id),
+                        "重开后应保留收藏，并区分同名形态");
+                    pending.Checked = true;
+                    Require(((ChipoSpecies[])MainField("chipoView").GetValue(window)).SequenceEqual(new[] { first }),
+                        "待补齐应采用卡面的手动读数，并与收藏叠加");
+                    state.SetCaught(first.Id, null);
+                    call("RefreshChipoList", null);
+                    Require(tiles.Controls.OfType<Label>().Single().Text.Contains("收藏中暂无已确认待补齐") && atlas.GuideTarget == near,
+                        "计满后应移出待补齐，现有路线保持可用");
+                    Button clearPending = tiles.Controls.OfType<Button>().Single();
+                    Require(clearPending.Text == "关闭待补齐", "待补齐空态应提供关闭该筛选的入口");
+                    clickEmptyAction.Invoke(clearPending, new object[] { EventArgs.Empty });
+                    Require(!pending.Checked && favorites.Checked && tiles.Controls.OfType<ChipoCard>().Single().AccessibleName.Contains("已领完"),
+                        "关闭待补齐应恢复已领完的收藏并保留只看收藏");
+                    pending.Checked = true;
+                    state.SetCaught(first.Id, 2);
+                    call("RefreshChipoList", null);
+                    Require(atlas.GuideTarget == near, "选中收藏应指引一个真实刷新点");
+                    MainField("sceneChangePending").SetValue(window, true);
+                    call("CompleteCurrentChipoSpawn", null);
+                    Require(atlas.GuideTarget == near, "传送中不能标记旧目标");
+                    MainField("sceneChangePending").SetValue(window, false);
+                    call("CompleteCurrentChipoSpawn", null);
+                    Require(atlas.GuideTarget == far && atlas.PickGuideMarker(near.Location) == null &&
+                        state.Caught(first.Id) == 2, "抓完后应隐藏本轮点位、继续指路，并保留星结次数");
+                    Require(((Label)MainField("atlasTarget").GetValue(window)).Text.StartsWith("目标 1 · "),
+                        "继续指引时，目标号码应与剩余点位的地图编号一致");
+                    atlas.SetMap(otherMap, CancellationToken.None);
+                    MainField("currentMap").SetValue(window, otherMap);
+                    call("UpdateChipoSpawns", null);
+                    Require(atlas.GuideTarget == near, "同一点位编号在其他地图应拥有独立路线");
+                    atlas.SetMap(map, CancellationToken.None);
+                    MainField("currentMap").SetValue(window, map);
+                    call("UpdateChipoSpawns", null);
+                    Require(atlas.GuideTarget == far, "返回地图应恢复本轮标记");
+                    call("SelectChipo", new object[] { second });
+                    Require(atlas.GuideTarget == near, "同坐标的其他物种应拥有独立路线");
+                    call("SelectChipo", new object[] { first });
+                    clickEmptyAction.Invoke(tabs[4], new object[] { EventArgs.Empty });
+                    Require(section.GetValue(window).ToString() == "FavoriteChipo" && !pending.Checked && favorites.Checked &&
+                        completeSpawn.Text.Contains("F7") && atlas.GuideTarget == far &&
+                        ((ChipoSpecies[])MainField("chipoView").GetValue(window)).SequenceEqual(new[] { first }),
+                        "收藏入口默认查看全部收藏，保留对应路线及同一个快捷键");
+                    clickEmptyAction.Invoke(completeSpawn, new object[] { EventArgs.Empty });
+                    Require(atlas.GuideTarget == null && state.Caught(first.Id) == 2,
+                        "收藏中完成当前点后应结束本轮指引，并保留星结次数");
+                    clickEmptyAction.Invoke(tabs[3], new object[] { EventArgs.Empty });
+                    favorites.Checked = true;
+                    call("UndoChipoSpawn", null);
+                    Require(atlas.GuideTarget == far, "撤销应恢复最近标记");
+                    call("ResetChipoRoute", null);
+                    Require(atlas.GuideTarget == near, "新一轮应重新指引本地图的刷新点");
+                    MainField("habitatOnly").SetValue(window, true);
+                    call("CompleteCurrentChipoSpawn", null);
+                    Require(atlas.GuideTarget == near, "图鉴参考点不能记作抓完");
+                    call("ToggleFavoriteChipo", null);
+                    reopened.Load();
+                    Require(!reopened.IsFavoriteChipo(first.Id) && atlas.GuideTarget == null,
+                        "只看收藏时取消收藏应立即保存并清除当前目标");
+                    Button clearFavorites = tiles.Controls.OfType<Button>().Single();
+                    Require(clearFavorites.Text == "关闭只看收藏", "无收藏空态应提供关闭只看收藏的入口");
+                    clickEmptyAction.Invoke(clearFavorites, new object[] { EventArgs.Empty });
+                    Require(!favorites.Checked && pending.Checked, "关闭只看收藏应保留其它筛选");
+                    favorites.Checked = true;
+                    var saved = JsonFields.Parse(File.ReadAllBytes(settings));
+                    saved["favoriteChipos"] = new object[] { second.Id, "无效编号" };
+                    File.WriteAllText(settings, JsonFields.Serializer().Serialize(saved));
+                    reopened.Load();
+                    Require(reopened.IsFavoriteChipo(second.Id) && reopened.Caught(first.Id) == 2,
+                        "部分收藏记录无效时，仍应读取有效收藏与星结进度");
+
+                    ChipoSpecies elsewhere = catalog.First(item => item.SpawnRegions.Length != 0 && !item.SpawnRegions.Contains(map.Id));
+                    var mapPicker = (ComboBox)MainField("maps").GetValue(window);
+                    mapPicker.Items.AddRange(maps);
+                    state.ToggleFavoriteChipo(elsewhere.Id);
+                    ((CheckBox)MainField("pendingChipos").GetValue(window)).Checked = false;
+                    Require(((ChipoSpecies[])MainField("chipoView").GetValue(window)).Contains(elsewhere),
+                        "只看收藏应包含当前地图以外的收藏");
+                    call("SelectChipo", new object[] { elsewhere });
+                    var preview = (MapDefinition)MainField("currentMap").GetValue(window);
+                    Require(preview != map && elsewhere.SpawnRegions.Contains(preview.Id),
+                        "从收藏选中其他地图的奇波应切到有真实刷新点的地图");
+
+                    string account = new string('A', 64);
+                    Guid session = state.BeginLiveRewardSession(account);
+                    MainField("rewardAccount").SetValue(window, account);
+                    MainField("rewardSession").SetValue(window, session);
+                    Require(state.TryRecordLiveReward(session, first, 2) &&
+                        state.TryRecordLiveReward(session, first, 1, associateWithAccount: false),
+                        "应能模拟同会话内分别保存已核实与待核对的读数");
+                    favorites.Checked = false;
+                    ((CheckBox)MainField("allChipos").GetValue(window)).Checked = true;
+                    search.Text = first.Name;
+                    var confirmedCard = tiles.Controls.OfType<ChipoCard>().Single(item => item.Tag == first);
+                    Require(confirmedCard.AccessibleName.Contains("剩 2 次") &&
+                        confirmedCard.AccessibleDescription.Contains("本会话到账 · 剩 1 次 · 账号待核对"),
+                        "待核对的到账应在详情可见，卡面继续使用可信账号读数");
+                }
+            }
+            finally { if (Directory.Exists(folder)) Directory.Delete(folder, true); }
         }
 
         private static void CheckChipoSubregions()
@@ -1655,21 +2913,23 @@ namespace StarbondMap
                         ExplorationArea.AtPosition(areas, new PointF(820, 510), west) == east,
                         "重叠边界应沿用仍匹配的位置，进入明确的子区后应切区");
                     var done = new WikiPoint("done", "已完成", "puzzle", new[] { "done-alias" }, new PointF(755, 510), WikiFeature.ChipoPuzzle, true, areaId: 1);
-                    var hidden = new WikiPoint("hidden", "暂时隐藏", "puzzle", new string[0], new PointF(765, 510), WikiFeature.ChipoPuzzle, true, areaId: 1);
+                    var hidden = new WikiPoint("hidden", "暂时隐藏", "puzzle", new string[0], new PointF(535, 510), WikiFeature.ChipoPuzzle, true, areaId: 1);
                     var westGoal = new WikiPoint("west-goal", "本区目标", "puzzle", new string[0], new PointF(620, 510), WikiFeature.ChipoPuzzle, true, areaId: 1);
                     var eastGoal = new WikiPoint("east-goal", "邻区目标", "puzzle", new string[0], new PointF(835, 510), WikiFeature.ChipoPuzzle, true, areaId: 2);
+                    var book = new WikiPoint("west-book", "西边的书", "book", new string[0], new PointF(680, 650), mapIcon: WikiFeature.Reading);
                     WikiPoint[] points = { done, hidden, westGoal, eastGoal };
                     var atlas = (AtlasView)MainField("atlas").GetValue(window);
                     var progress = (ProgressStore)MainField("progress").GetValue(window);
                     progress.Put(new Encounter(map.Id, "done-alias", "已完成", done.Location, 0, 2.273,
                         new byte[IconTemplate.ByteCount], EncounterStage.Complete));
                     progress.RememberMinimapVisibility(map.Id, new[] { hidden.Id }, new string[0]);
-                    atlas.SetMap(map, CancellationToken.None, progress.HiddenOnMinimap(map.Id));
-                    atlas.Points = points;
+                    atlas.SetMap(map, CancellationToken.None);
+                    atlas.Points = points.Concat(new[] { book }).ToArray();
                     atlas.Fix(new PointF(750, 510), 2.273, true);
                     MainField("currentMap").SetValue(window, map);
-                    MainField("points").SetValue(window, points);
+                    MainField("points").SetValue(window, atlas.Points);
                     MainField("encounterPoints").SetValue(window, points);
+                    MainField("referencePoints").SetValue(window, new[] { book });
                     MainField("storeReady").SetValue(window, true);
                     MiniFrame frame = FromRaster(TestRaster(), new PointF(340, 390), 2.273, 0, AppClock.Now);
                     MainField("latest").SetValue(window, frame);
@@ -1677,29 +2937,32 @@ namespace StarbondMap
                     const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
                     var type = typeof(MainWindow);
                     type.GetMethod("SetEncounterAreas", flags).Invoke(window, new object[] { areas });
-                    type.GetMethod("RefreshRecords", flags).Invoke(window, new object[] { null });
+                    type.GetMethod("RefreshEncounterProgress", flags).Invoke(window, null);
                     var section = type.GetNestedType("Section", BindingFlags.NonPublic);
                     type.GetMethod("SelectSection", flags).Invoke(window, new[] { Enum.Parse(section, "Encounter") });
                     FieldInfo guide = typeof(AtlasView).GetField("guideTarget", flags);
                     var picker = (ComboBox)MainField("encounterAreaPicker").GetValue(window);
                     var stats = (Label)MainField("encounterAreaProgress").GetValue(window);
                     var filters = (EncounterFilterTile[])MainField("encounterKinds").GetValue(window);
+                    var hint = (Label)MainField("encounterHint").GetValue(window);
                     Require(picker.SelectedIndex == 0 && guide.GetValue(atlas) == westGoal && stats.Text.Contains("西边") && filters[0].CountText == "1/3",
-                        "所在子区应排除已完成、暂时隐藏和邻区点；临时隐藏不计为完成");
+                        "所在子区应排除已完成和邻区点；旧隐藏记录不计为完成");
+                    Require(filters.Length == 6 && filters.All(tile => tile.Parent == filters[0].Parent && tile.AccessibleName == tile.Text) &&
+                        filters.Single(tile => (WikiFeature)tile.Tag == WikiFeature.Reading).CountText == "0/1" &&
+                        filters.Single(tile => (WikiFeature)tile.Tag == WikiFeature.FixedChest).CountText == "0/0",
+                        "六张卡片共用交互和统计，未勾选的参考卡也应显示当前范围实际数量");
                     type.GetMethod("PickMap", flags).Invoke(window, new object[] { westGoal.Location });
                     Require(atlas.Selected == westGoal && ((Label)MainField("encounterHint").GetValue(window)).Text.Contains(westGoal.Name),
                         "开启最近指引时仍应显示手动选择的点名");
-                    var visibleRecords = (ListBox)MainField("records").GetValue(window);
-                    visibleRecords.SelectedIndex = 0;
                     var eastRecord = new Encounter(map.Id, "east-record", "邻区登记", eastGoal.Location, 0, 2.273,
                         new byte[IconTemplate.ByteCount], EncounterStage.Registered);
                     progress.Put(eastRecord);
-                    type.GetMethod("RefreshRecords", flags).Invoke(window, new object[] { eastRecord.Key });
-                    Require(visibleRecords.SelectedIndex == 0 && visibleRecords.Items.Count == 1, "邻区添加记录不能清除本区原选择");
+                    type.GetMethod("RefreshEncounterProgress", flags).Invoke(window, null);
+                    Require(atlas.Selected == westGoal && !atlas.ShowsLocalEncounter(eastRecord), "邻区添加记录不能清除本区原选择或显示在本区");
                     picker.SelectedItem = east;
                     Require(guide.GetValue(atlas) == eastGoal && stats.Text.Contains("东边") && filters[0].CountText == "0/1" &&
-                        atlas.Selected == null && visibleRecords.Items.Count == 1 && visibleRecords.Items[0].ToString().Contains(eastRecord.Label),
-                        "手选子区后应同时切换点位、指引、统计与记录，并清空旧区选择");
+                        atlas.Selected == null && atlas.ShowsLocalEncounter(eastRecord),
+                        "手选子区后应同时切换地图点位、指引和统计，并清空旧区选择");
                     picker.SelectedIndex = 0;
                     atlas.Fix(new PointF(820, 510), 2.273, true);
                     type.GetMethod("UpdateMapGuide", flags).Invoke(window, null);
@@ -1715,8 +2978,34 @@ namespace StarbondMap
                     type.GetMethod("LoseFix", flags).Invoke(window, new object[] { "测试中断" });
                     atlas.Fix(overlap, 2.273, true);
                     type.GetMethod("UpdateMapGuide", flags).Invoke(window, null);
-                    Require(guide.GetValue(atlas) == null && stats.Text.Contains("暂无唯一子区") && visibleRecords.Items.Count == 2,
-                        "失去定位后交界处应暂停指引并保留全图浏览");
+                    Require(guide.GetValue(atlas) == null && stats.Text.Contains("暂无唯一子区") && atlas.PointShown(westGoal) &&
+                        atlas.PointShown(eastGoal) && atlas.ShowsLocalEncounter(eastRecord) && filters.All(tile => tile.CountText == "—"),
+                        "失去定位后交界处应暂停指引，标记未知数量并保留全图浏览");
+
+                    picker.SelectedItem = west;
+                    filters[0].Checked = false;
+                    Require(guide.GetValue(atlas) == null && hint.Text.Contains("没有所选类型") && filters[0].CountText == "1/3",
+                        "所选分类没有点位时应解释范围，仍显示已知的各类数量");
+                    filters[0].Checked = true;
+                    progress.Put(new Encounter(map.Id, westGoal.Id, westGoal.Name, westGoal.Location, 0, 1, null, EncounterStage.Complete).CompleteManually());
+                    type.GetMethod("RefreshEncounterProgress", flags).Invoke(window, null);
+                    Require(guide.GetValue(atlas) == hidden && filters[0].CountText == "2/3",
+                        "只剩带旧隐藏记录的未完成点时应继续自动指引");
+                    type.GetMethod("PickMap", flags).Invoke(window, new object[] { hidden.Location });
+                    Require(atlas.Selected == hidden && ((Button)MainField("completeOnMap").GetValue(window)).Enabled,
+                        "旧隐藏记录的点位可以手选及标记完成");
+                    progress.Put(new Encounter(map.Id, hidden.Id, hidden.Name, hidden.Location, 0, 1, null, EncounterStage.Complete).CompleteManually());
+                    type.GetMethod("RefreshEncounterProgress", flags).Invoke(window, null);
+                    Require(hint.Text.Contains("均已完成") && filters[0].CountText == "3/3", "已完成数量等于总量时应明确提示完成");
+
+                    var books = filters.Single(tile => (WikiFeature)tile.Tag == WikiFeature.Reading);
+                    books.Checked = true;
+                    type.GetMethod("PickMap", flags).Invoke(window, new object[] { book.Location });
+                    Require(atlas.Selected == book && guide.GetValue(atlas) == book && books.CountText == "0/1",
+                        "手选子区后参考点应与该区的可见性、指引和统计一致");
+                    picker.SelectedItem = east;
+                    Require(atlas.Selected == null && guide.GetValue(atlas) == eastGoal && books.CountText == "0/0",
+                        "手选点离开所选范围后应清除，其他可见目标仍可继续指引");
                 }
             }
             finally { if (File.Exists(path)) File.Delete(path); if (Directory.Exists(folder)) Directory.Delete(folder); }
@@ -1907,6 +3196,8 @@ namespace StarbondMap
                 result == new Rectangle(-1938, 213, 1938, 1127), "负坐标显示器的停靠区与底部、右侧未对齐");
             Require(GameWindow.TryLayout(new Rectangle(0, 0, 1920, 1080), new Size(18, 47), out result, out error) &&
                 result == new Rectangle(510, 250, 1410, 830), "较小窗口应缩放游戏并留出上方操作空间");
+            Require(GameWindow.TryLayout(new Rectangle(0, 0, 2560, 1440), new Size(18, 47), out result, out error, 300) &&
+                result.Top >= 300 && result.Right == 2560 && result.Bottom == 1440, "寻找奇波时应为上方操作栏留足空间");
             Require(!GameWindow.TryLayout(new Rectangle(0, 0, 1100, 720), new Size(18, 47), out result, out error) && error.Contains("1100×720"), "空间不足应报告实际可用尺寸");
             var scaledClient = new Rectangle(-1500, 200, 960, 540);
             Require(GameWindow.AccountScreenPoint(scaledClient, new Point(1412, 940)) == new Point(-794, 670) &&
@@ -2012,6 +3303,19 @@ namespace StarbondMap
                 choose("Map");
                 Require(!shown(atlas) && !shown(expand) && !(bool)MainField("expandedMap").GetValue(window) &&
                     expand.Text == "展开地图", "离开寻找功能后应隐藏地图并恢复并排布局");
+                var reading = (CheckBox)MainField("showReading").GetValue(window);
+                var chests = (CheckBox)MainField("showFixedChests").GetValue(window);
+                reading.Checked = true;
+                Require(shown(atlas) && atlas.ShowReading && !atlas.ShowFixedChests, "勾选阅读物应在地图页显示地图");
+                chests.Checked = true;
+                reading.Checked = false;
+                Require(shown(atlas) && !atlas.ShowReading && atlas.ShowFixedChests, "两类图层应可独立开关");
+                choose("Encounter");
+                Require(shown(atlas) && atlas.ShowFixedChests, "寻找奇遇和地图页应共用固定宝箱勾选状态");
+                choose("Map");
+                Require(shown(atlas) && atlas.ShowFixedChests, "返回地图页应保留勾选");
+                chests.Checked = false;
+                Require(!shown(atlas), "关闭最后一个图层后应恢复地图底色");
                 choose("Information");
                 Require(!shown(atlas), "账号信息页应保持地图底色");
             }

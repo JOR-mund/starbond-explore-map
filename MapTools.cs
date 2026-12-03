@@ -16,23 +16,30 @@ namespace StarbondMap
         private const string FollowArea = "跟随所在子区", WholeMap = "本图全部";
         private readonly MapToolState mapTools;
         private readonly Label accountStatus = TextLabel("账号信息", 24), chipoStatus = TextLabel("", 22), chipoSummary = TextLabel("", 22);
+        private readonly Label chipoStoryHint = TextLabel("", 22);
         private readonly Label starLevel = TextLabel("—", 50), homeLevel = TextLabel("—", 50);
         private readonly TableLayoutPanel accountLevels = new TableLayoutPanel(), accountCommands = new TableLayoutPanel();
-        private readonly Button readInformation = Button("自动读取"), rescanCatalog = Button("重新扫描图鉴");
+        private readonly Button readInformation = Button("自动读取"), rescanCatalog = Button("重新扫描图鉴"),
+            chipoRescan = Button("扫描图鉴"), chipoSupplement = Button("补扫漏项");
         private readonly CheckBox nearbyEncounters = ToolCheck("最近未完成", true), onlyAerial = ToolCheck("仅空中奇遇"),
-            showHiddenEncounters = ToolCheck("显示暂隐藏"), allChipos = ToolCheck("全部图鉴"), pendingChipos = ToolCheck("待补齐");
+            allChipos = ToolCheck("全部图鉴"), pendingChipos = ToolCheck("待补齐"),
+            favoriteChiposOnly = ToolCheck("只看收藏");
         private readonly ComboBox encounterAreaPicker = Combo("奇遇子区");
         private readonly Label encounterAreaProgress = TextLabel("", 44);
         private ExplorationArea[] encounterAreas = MapPointSet.NoAreas;
         private ExplorationArea locatedEncounterArea, displayedEncounterArea;
         private bool changingEncounterAreas, waitingForEncounterArea;
-        private readonly EncounterFilterTile[] encounterKinds =
-        {
-            new EncounterFilterTile("解谜", WikiFeature.ChipoPuzzle), new EncounterFilterTile("挑战", WikiFeature.ExplorationChallenge),
-            new EncounterFilterTile("乌咪", WikiFeature.Umi), new EncounterFilterTile("星律", WikiFeature.Astraxiom)
-        };
-        private readonly Button markAir = Button("标注空中"), refreshScanner = Button("刷新进度"),
-            chooseScanner = Button("选择扫描记录"), editCaught = Button("记录星结");
+        private readonly EncounterFilterTile encounterFixedChests = new EncounterFilterTile("宝箱", WikiFeature.FixedChest, false),
+            encounterReading = new EncounterFilterTile("书籍", WikiFeature.Reading, false);
+        private readonly EncounterFilterTile[] encounterKinds;
+        private readonly Button markAir = Button("标注空中"), editCaught = Button("修正次数");
+        private readonly Button favoriteChipo = Button("收藏奇波"), completeChipoSpawn = Button("完成当前点"),
+            chipoOptions = Button("更多操作");
+        private readonly ContextMenuStrip chipoOptionsMenu = new ContextMenuStrip();
+        private readonly ToolStripMenuItem chipoHotkey = new ToolStripMenuItem("设置完成当前点快捷键"),
+            undoChipoSpawn = new ToolStripMenuItem("撤销上次路线标记"), resetChipoRoute = new ToolStripMenuItem("开始新一轮路线"),
+            refreshScanner = new ToolStripMenuItem("重读当前档案"), chooseScanner = new ToolStripMenuItem("应用历史档案…"),
+            returnToCurrentChipo = new ToolStripMenuItem("返回当前账号进度");
         private readonly Panel chipoPane = new Panel();
         private readonly FlowLayoutPanel chipoTiles = new FlowLayoutPanel();
         private readonly TableLayoutPanel chipoToolbar = new TableLayoutPanel();
@@ -47,13 +54,18 @@ namespace StarbondMap
         private ChipoSpecies[] chipoCatalog;
         private ChipoSpecies[] chipoView = new ChipoSpecies[0];
         private int chipoPage, chiposPerPage = 6, chipoCardWidth = 144, chipoCardHeight = 150;
-        private Bitmap chipoPortraits, chipoNavigationIcon;
+        private Bitmap chipoPortraits;
+        private bool applyingChipoPageFilters;
         private readonly Dictionary<string, Rectangle> portraitCells = new Dictionary<string, Rectangle>(StringComparer.Ordinal);
         private ChipoSpecies chosenChipo;
         private WikiPoint[] chipoSpawns = NoGuidePoints;
+        private WikiPoint[] remainingChipoSpawns;
         private WikiPoint chosenSpawn;
+        private readonly Dictionary<Tuple<string, string>, List<string>> completedChipoRoutes =
+            new Dictionary<Tuple<string, string>, List<string>>();
         private bool habitatOnly, centerChipo, browseSelectedChipo, mapToolsReady, pickingAir, scannerReading, syncingChipoRegion;
         private string chipoPreviewMap, scannerPath, scannerLoadedPath, scannerProblem, catalogError, encounterGuideText;
+        private string favoriteChipoError, chipoCorrectionError;
         private Dictionary<string, ScannedChipo> scannerProgress = new Dictionary<string, ScannedChipo>(StringComparer.Ordinal);
         private CancellationTokenSource chipoLoad;
 
@@ -129,22 +141,18 @@ namespace StarbondMap
             scopeLabel.AutoSize = true;
             scopeLabel.Font = Theme.StrongFont;
             scopeLabel.Margin = new Padding(0, 7, 9, 0);
-            showHiddenEncounters.AccessibleDescription = "显示暂时未在小地图识别到的未完成奇遇";
-            var options = Row(scopeLabel, encounterAreaPicker, nearbyEncounters, showHiddenEncounters, onlyAerial, markAir);
+            var options = Row(scopeLabel, encounterAreaPicker, nearbyEncounters);
             options.Dock = DockStyle.Top;
             options.Name = "guideOptions";
+            options.TabIndex = 0;
             var kinds = Row(encounterKinds);
             kinds.Dock = DockStyle.Top;
             kinds.Name = "encounterFilterTiles";
+            kinds.TabIndex = 1;
             foreach (EncounterFilterTile kind in encounterKinds)
                 kind.Artwork = () => atlas.FeatureIcon((WikiFeature)kind.Tag);
-            var recordTitle = TextLabel("本机奇遇记录", 22);
-            recordTitle.Dock = DockStyle.Top;
-            recordTitle.Font = Theme.StrongFont;
-            recordTitle.ForeColor = Theme.Ink;
-            recordPane.Controls.Add(recordTitle);
-            recordPane.Controls.Add(kinds);
-            recordPane.Controls.Add(options);
+            encounterControls.Controls.Add(kinds);
+            encounterControls.Controls.Add(options);
             encounterAreaPicker.SelectedIndexChanged += (s, e) => { if (!changingEncounterAreas) UpdateMapGuide(); };
             SetEncounterAreas(MapPointSet.NoAreas);
             nearbyEncounters.CheckedChanged += (s, e) =>
@@ -159,7 +167,6 @@ namespace StarbondMap
                 else UpdateMapGuide();
             };
             foreach (CheckBox kind in encounterKinds) kind.CheckedChanged += (s, e) => UpdateMapGuide();
-            showHiddenEncounters.CheckedChanged += (s, e) => UpdateMapGuide();
             markAir.Click += (s, e) => SetAirMarking(!pickingAir);
         }
 
@@ -170,14 +177,17 @@ namespace StarbondMap
             chipoTiles.Dock = DockStyle.Fill;
             chipoTiles.WrapContents = false;
             chipoTiles.AccessibleName = "奇波列表";
-            chipoStatus.Dock = DockStyle.Bottom;
-            chipoStatus.AutoEllipsis = true;
-            chipoStatus.TextChanged += (s, e) =>
+            foreach (Label status in new[] { chipoStatus, chipoStoryHint })
             {
-                chipoStatus.Visible = chipoStatus.Text.Length != 0;
-                if (loaded && !closing) ShowLayout(dockedGameBounds);
-            };
-            chipoStatus.Visible = false;
+                status.Dock = DockStyle.Bottom;
+                status.AutoEllipsis = true;
+                status.TextChanged += (s, e) =>
+                {
+                    status.Visible = status.Text.Length != 0;
+                    if (loaded && !closing) ShowLayout(dockedGameBounds);
+                };
+                status.Visible = false;
+            }
             chipoRegion.Width = 128;
             chipoRegion.Margin = new Padding(0, 2, 7, 5);
             chipoQuery.Width = 160;
@@ -203,7 +213,7 @@ namespace StarbondMap
             areaControls.WrapContents = false;
             areaControls.Margin = new Padding(0, 0, 8, 4);
             var commands = Row(regionLabel, chipoRegion, areaControls, searchLabel, chipoQuery, pendingChipos, allChipos,
-                refreshScanner, chooseScanner, editCaught);
+                favoriteChiposOnly, completeChipoSpawn, chipoRescan, chipoSupplement, editCaught, favoriteChipo, chipoOptions);
             commands.Dock = DockStyle.Fill;
             commands.Name = "chipoFilters";
             foreach (Button button in new[] { previousChipos, nextChipos, previousChipoArea, nextChipoArea })
@@ -237,20 +247,34 @@ namespace StarbondMap
             chipoSummary.Font = Theme.StrongFont;
             chipoSummary.ForeColor = Theme.Ink;
             chipoPane.Controls.Add(chipoTiles);
+            chipoPane.Controls.Add(chipoStoryHint);
             chipoPane.Controls.Add(chipoStatus);
             chipoPane.Controls.Add(chipoToolbar);
             chipoAreaPicker.SelectedIndexChanged += (s, e) =>
             {
-                if (!changingEncounterAreas && section == Section.Chipo) UpdateMapGuide();
+                if (!changingEncounterAreas && IsChipoSection) UpdateMapGuide();
             };
             allChipos.CheckedChanged += (s, e) =>
             {
-                chipoPage = 0;
+                if (applyingChipoPageFilters) return;
                 EnableChipoAreaControls();
-                if (section == Section.Chipo) UpdateMapGuide();
-                RefreshChipoList();
+                if (IsChipoSection) UpdateMapGuide();
+                RefreshChipoListAtCurrentPage(false);
             };
-            pendingChipos.CheckedChanged += (s, e) => { chipoPage = 0; RefreshChipoList(); };
+            pendingChipos.CheckedChanged += (s, e) =>
+            {
+                if (!applyingChipoPageFilters) RefreshChipoListAtCurrentPage(false);
+            };
+            favoriteChiposOnly.CheckedChanged += (s, e) =>
+            {
+                if (applyingChipoPageFilters) return;
+                EnableChipoAreaControls();
+                if (IsChipoSection)
+                {
+                    if (!ClearUnfavoritedChipoTarget()) UpdateMapGuide();
+                }
+                RefreshChipoListAtCurrentPage(false);
+            };
             chipoRegion.SelectedIndexChanged += (s, e) =>
             {
                 var region = chipoRegion.SelectedItem as MapDefinition;
@@ -261,45 +285,99 @@ namespace StarbondMap
                 centerChipo = chosenChipo != null;
                 maps.SelectedItem = region;
             };
-            chipoQuery.TextChanged += (s, e) => { chipoPage = 0; RefreshChipoList(); };
+            chipoQuery.TextChanged += (s, e) =>
+            {
+                if (!applyingChipoPageFilters) RefreshChipoListAtCurrentPage(false);
+            };
+            foreach (Control input in new Control[] { chipoQuery, chipoRegion, chipoAreaPicker })
+            {
+                input.GotFocus += (s, e) => SyncEncounterHotkey();
+                input.LostFocus += (s, e) => SyncEncounterHotkey();
+            }
             refreshScanner.Click += (s, e) => ReadScannerProgress(chooseFile: false, silentIfMissing: false);
             chooseScanner.Click += (s, e) => ReadScannerProgress(chooseFile: true, silentIfMissing: false);
+            returnToCurrentChipo.Click += (s, e) => ReturnToCurrentChipoProgress();
             editCaught.Click += (s, e) => EditChipoProgress();
+            favoriteChipo.Click += (s, e) => ToggleFavoriteChipo();
+            completeChipoSpawn.Click += (s, e) => CompleteCurrentChipoSpawn();
+            completeChipoSpawn.AccessibleDescription = "完成本轮当前刷新点并指向下一点，星结奖励单独读取";
+            chipoRescan.AccessibleDescription = rescanCatalog.AccessibleDescription;
+            chipoRescan.Click += (s, e) => RunAccountAction(true);
+            chipoSupplement.AccessibleDescription = "重新读取当前图鉴或最近一次已保存扫描中的漏项";
+            chipoSupplement.Click += (s, e) => RunAccountAction(true, supplement: true);
+            chipoDetails.SetToolTip(completeChipoSpawn, completeChipoSpawn.AccessibleDescription);
+            editCaught.AccessibleDescription = "查看选中奇波的读数来源并修正已计次数";
+            chipoDetails.SetToolTip(editCaught, editCaught.AccessibleDescription);
+            chipoHotkey.AccessibleName = "设置完成当前点快捷键";
+            chipoHotkey.Click += (s, e) => EditGuideHotkey();
+            undoChipoSpawn.Click += (s, e) => UndoChipoSpawn();
+            resetChipoRoute.Click += (s, e) => ResetChipoRoute();
+            chipoOptionsMenu.Items.AddRange(new ToolStripItem[] { undoChipoSpawn, resetChipoRoute, chipoHotkey,
+                new ToolStripSeparator(), chooseScanner, refreshScanner, returnToCurrentChipo });
+            chipoOptions.AccessibleDescription = "路线设置与历史档案";
+            chipoOptions.Click += (s, e) => chipoOptionsMenu.Show(chipoOptions, new Point(0, chipoOptions.Height));
+            ShowChipoActions();
         }
 
         private void SizeMapTools(int usable, int paneHeight)
         {
-            int recordWidth = choosingIcon && usable >= 660 ? usable - miniPane.Width - miniPane.Margin.Horizontal - 12 : usable;
-            int filterColumns = recordWidth >= 500 ? 4 : 2;
-            foreach (EncounterFilterTile tile in encounterKinds)
-                tile.Size = new Size(recordWidth / filterColumns - tile.Margin.Horizontal, 52);
-            progressStatus.Height = Math.Max(Font.Height + 6, 28);
-            encounterHint.Height = Math.Max(Font.Height + 8, recordWidth < 440 ? 38 : 23);
-            chipoStatus.Height = Math.Max(22, Font.Height + 4);
-            int minimumRecords = RowHeight(recordPane.Controls["guideOptions"], recordWidth) +
-                RowHeight(recordPane.Controls["encounterFilterTiles"], recordWidth) +
-                RowHeight(recordPane.Controls["recordActions"], recordWidth) + 22 +
-                (progressStatus.Text.Length == 0 ? 0 : progressStatus.Height) + encounterHint.Height + Math.Max(25, records.ItemHeight);
-            recordPane.Size = new Size(recordWidth, Math.Max(paneHeight, minimumRecords));
+            SizeEncounterPane(usable, paneHeight);
+            chipoStoryHint.Height = chipoStatus.Height = Math.Max(22, Font.Height + 4);
             Control filters = chipoToolbar.Controls["chipoFilters"];
-            Control pager = chipoToolbar.Controls["chipoPager"];
+            Control pager = chipoToolbar.Controls["chipoPager"] ?? filters.Controls["chipoPager"];
+            bool narrowChipoToolbar = usable < 355;
+            bool inlinePager = usable >= 355 && usable < 660;
+            filters.Font = pager.Font = inlinePager ? Theme.DetailFont : Font;
             Size pagerSize = pager.GetPreferredSize(Size.Empty);
             int pagerWidth = Math.Max(113, pagerSize.Width);
-            bool narrowChipoToolbar = usable - pagerWidth < 252;
-            chipoToolbar.SetCellPosition(pager, new TableLayoutPanelCellPosition(narrowChipoToolbar ? 0 : 1, narrowChipoToolbar ? 1 : 0));
-            chipoToolbar.SetColumnSpan(filters, narrowChipoToolbar ? 2 : 1);
-            chipoToolbar.SetColumnSpan(pager, narrowChipoToolbar ? 2 : 1);
-            chipoToolbar.ColumnStyles[1].Width = pagerWidth;
+            chipoToolbar.SetColumnSpan(filters, inlinePager || narrowChipoToolbar ? 2 : 1);
+            chipoToolbar.ColumnStyles[1].Width = inlinePager ? 0 : pagerWidth;
+            if (inlinePager)
+            {
+                if (pager.Parent != filters)
+                {
+                    pager.Dock = DockStyle.None;
+                    filters.Controls.Add(pager);
+                    filters.Controls.SetChildIndex(pager, 3);
+                }
+            }
+            else
+            {
+                if (pager.Parent != chipoToolbar)
+                {
+                    pager.Dock = DockStyle.Fill;
+                    chipoToolbar.Controls.Add(pager);
+                }
+                chipoToolbar.SetCellPosition(pager, new TableLayoutPanelCellPosition(narrowChipoToolbar ? 0 : 1, narrowChipoToolbar ? 1 : 0));
+                chipoToolbar.SetColumnSpan(pager, narrowChipoToolbar ? 2 : 1);
+            }
             int pagerHeight = narrowChipoToolbar ? Math.Max(32, pagerSize.Height) : 0;
             chipoToolbar.RowStyles[1].Height = pagerHeight;
-            int filterWidth = narrowChipoToolbar ? usable : usable - pagerWidth;
-            chipoQuery.Width = Math.Max(82, Math.Min(160, filterWidth - 55));
-            chipoRegion.Width = Math.Max(82, Math.Min(128, filterWidth - 15));
-            chipoAreaPicker.Width = Math.Min(138, filterWidth - previousChipoArea.Width - nextChipoArea.Width - 12);
+            int filterWidth = inlinePager || narrowChipoToolbar ? usable : usable - pagerWidth;
+            bool compactFilters = inlinePager && usable < 455;
+            chipoQuery.Width = Math.Max(82, Math.Min(compactFilters ? 96 : inlinePager ? 105 : 160, filterWidth - 55));
+            chipoRegion.Width = Math.Max(82, Math.Min(compactFilters ? 97 : inlinePager ? 112 : 128, filterWidth - 15));
+            chipoAreaPicker.Width = Math.Min(compactFilters ? 98 : inlinePager ? 110 : 138,
+                filterWidth - previousChipoArea.Width - nextChipoArea.Width - 12);
+            filters.Controls["chipoAreaControls"].Margin = new Padding(0, 0, compactFilters ? 3 : 8, inlinePager ? 0 : 4);
+            chipoQuery.Margin = new Padding(0, 4, 8, inlinePager ? 2 : 5);
+            chipoRegion.Margin = new Padding(0, 2, 7, inlinePager ? 2 : 5);
+            foreach (CheckBox filter in new[] { pendingChipos, allChipos, favoriteChiposOnly })
+                filter.Margin = new Padding(3, inlinePager ? 4 : 6, compactFilters ? 3 : 9, inlinePager ? 3 : 5);
+            foreach (Button command in new[] { completeChipoSpawn, chipoRescan, chipoSupplement, editCaught, favoriteChipo, chipoOptions })
+                command.Margin = new Padding(0, 0, 7, inlinePager ? 1 : 5);
             chipoToolbar.Height = Math.Max(36, RowHeight(filters, filterWidth)) + pagerHeight;
             int cardHeight = Math.Max(150, Theme.DetailFont.Height * 2 + 110);
-            int statusHeight = chipoStatus.Text.Length == 0 ? 0 : chipoStatus.Height;
+            int statusHeight = (chipoStatus.Text.Length == 0 ? 0 : chipoStatus.Height) +
+                (chipoStoryHint.Text.Length == 0 ? 0 : chipoStoryHint.Height);
+            if (IsChipoSection)
+                cardHeight = Math.Min(cardHeight, Math.Max(Math.Max(72, Theme.DetailFont.Height * 2 + 37),
+                    paneHeight - chipoToolbar.Height - statusHeight));
             chipoPane.Size = new Size(usable, Math.Max(paneHeight, chipoToolbar.Height + cardHeight + statusHeight));
+            var empty = chipoTiles.Controls.OfType<Label>().FirstOrDefault();
+            if (empty != null) empty.MaximumSize = new Size(Math.Max(150, usable - 12), 0);
+            if (IsChipoSection && chipoPane.Height == paneHeight && tools.AutoScrollPosition != Point.Empty)
+                tools.AutoScrollPosition = Point.Empty;
             int tileWidth = Math.Max(150, Theme.DetailFont.Height * 9);
             int perPage = Math.Max(1, usable / tileWidth);
             int cardWidth = Math.Min(usable, tileWidth) - 6;
@@ -315,7 +393,7 @@ namespace StarbondMap
                 chipoCardHeight = cardHeight;
                 chipoCardWidth = cardWidth;
                 chiposPerPage = perPage;
-                if (section == Section.Chipo) RenderChipoPage();
+                if (IsChipoSection) RenderChipoPage();
             }
             SizeInformationPane(usable, paneHeight);
         }
@@ -335,6 +413,8 @@ namespace StarbondMap
                 mapToolsReady = true;
                 scannerPath = mapTools.ScannerPath;
                 ShowLevels();
+                ShowEncounterHotkey();
+                LoadRecentCatalogSupplement();
             }
             catch (Exception error)
             {
@@ -377,9 +457,6 @@ namespace StarbondMap
                 }
                 for (int i = 0; i < ids.Length; i++)
                     portraitCells.Add(ids[i], new Rectangle(i % columns * cell, i / columns * cell, cell, cell));
-                Rectangle mascot;
-                if (portraitCells.TryGetValue("500023", out mascot))
-                    chipoNavigationIcon = chipoPortraits.Clone(mascot, System.Drawing.Imaging.PixelFormat.Format32bppArgb);
             }
             catch (Exception error)
             {
@@ -392,8 +469,35 @@ namespace StarbondMap
         private void ReleaseChipoArtwork()
         {
             chipoDetails.Dispose();
-            if (chipoNavigationIcon != null) chipoNavigationIcon.Dispose();
+            chipoOptionsMenu.Dispose();
             if (chipoPortraits != null) chipoPortraits.Dispose();
+        }
+
+        private void ApplyChipoPageFilters()
+        {
+            bool favorites = section == Section.FavoriteChipo;
+            applyingChipoPageFilters = true;
+            try
+            {
+                chipoQuery.Clear();
+                allChipos.Checked = false;
+                pendingChipos.Checked = !favorites;
+                favoriteChiposOnly.Checked = favorites;
+                allChipos.Visible = !favorites;
+                chipoAreaPicker.Parent.Visible = !favorites;
+            }
+            finally { applyingChipoPageFilters = false; }
+            EnableChipoAreaControls();
+            if (chosenChipo != null && !VisibleChipos().Contains(chosenChipo))
+            {
+                chosenChipo = null;
+                browseSelectedChipo = false;
+                centerChipo = false;
+                UpdateChipoSpawns();
+            }
+            else UpdateMapGuide();
+            RefreshChipoListAtCurrentPage(false);
+            if (loaded) ShowLayout(dockedGameBounds);
         }
 
         private async void OpenChipoCatalog()
@@ -434,33 +538,45 @@ namespace StarbondMap
                 return;
             }
             string path = scannerPath;
-            try { if (path == null) path = ScannerProgress.FindDefault(); }
-            catch (IOException error) { scannerProblem = "查找扫描记录失败。" + error.Message; }
-            if (chooseFile || (path == null && !silentIfMissing))
+            if (chooseFile)
             {
-                using (var chooser = new OpenFileDialog { Title = "选择星原工具箱扫描记录", Filter = "扫描记录 (*.sqlite3)|*.sqlite3",
-                    FileName = path ?? ScannerProgress.DatabaseName })
+                string suggestedPath = path;
+                try { if (suggestedPath == null) suggestedPath = ScannerProgress.FindDefault(); }
+                catch (IOException error) { scannerProblem = "查找扫描记录失败。" + error.Message; }
+                using (var chooser = new OpenFileDialog { Title = "选择历史图鉴档案", Filter = "扫描记录 (*.sqlite3)|*.sqlite3",
+                    FileName = suggestedPath ?? ScannerProgress.DatabaseName })
                 {
+                    if (suggestedPath == null && Directory.Exists(mapTools.ScannerArchiveFolder)) chooser.InitialDirectory = mapTools.ScannerArchiveFolder;
                     if (chooser.ShowDialog(this) != DialogResult.OK) return;
                     path = chooser.FileName;
                 }
-                scannerPath = path;
-                if (mapToolsReady)
-                {
-                    try { mapTools.SetScannerPath(path); }
-                    catch (Exception error) { System.Diagnostics.Trace.TraceWarning("无法保存扫描记录位置。{0}", error.Message); }
-                }
             }
-            if (path == null) { RefreshChipoList(); return; }
+            if (path == null)
+            {
+                if (!silentIfMissing) { scannerProblem = "当前没有可刷新的历史图鉴档案。"; RefreshChipoList(); }
+                return;
+            }
             scannerReading = true;
             UpdateAccountButtons();
+            string previousProblem = scannerProblem;
             scannerProblem = null;
-            if (!string.Equals(scannerLoadedPath, path, StringComparison.OrdinalIgnoreCase)) scannerProgress.Clear();
             RefreshChipoList();
             try
             {
                 Dictionary<string, ScannedChipo> result = await Task.Run(() => ScannerProgress.Read(path, chipoCatalog));
                 if (closing) return;
+                if (result.Count == 0) throw new InvalidDataException("扫描档案没有可用的图鉴条目。");
+                if (chooseFile)
+                {
+                    if (MessageBox.Show(this, "将切换到该档案的独立图鉴视图。下次重新扫描图鉴后可返回游戏读数。",
+                        "应用历史图鉴档案", MessageBoxButtons.OKCancel, MessageBoxIcon.Information) != DialogResult.OK)
+                    {
+                        scannerProblem = previousProblem;
+                        return;
+                    }
+                    if (mapToolsReady) mapTools.SetScannerPath(path);
+                    InvalidateLiveRewards();
+                }
                 scannerProgress = result;
                 scannerPath = path;
                 scannerLoadedPath = path;
@@ -489,7 +605,8 @@ namespace StarbondMap
             string query = chipoQuery.Text.Trim();
             string number = ScannerProgress.NormalizeNumber("NO." + query) ?? ScannerProgress.NormalizeNumber(query);
             return chipoCatalog.Where(entry => (areaSpecies != null ? areaSpecies.Contains(entry.Id) :
-                    allChipos.Checked || entry.InRegion(map)) &&
+                    allChipos.Checked || favoriteChiposOnly.Checked || entry.InRegion(map)) &&
+                (!favoriteChiposOnly.Checked || mapTools.IsFavoriteChipo(entry.Id)) &&
                 (!pendingChipos.Checked || NeedsStarbonds(entry)) &&
                 (query.Length == 0 || entry.Name.IndexOf(query, StringComparison.CurrentCultureIgnoreCase) >= 0 ||
                     entry.Number.IndexOf(query, StringComparison.OrdinalIgnoreCase) >= 0 || entry.Number == number))
@@ -500,7 +617,7 @@ namespace StarbondMap
         {
             get
             {
-                if (allChipos.Checked) return null;
+                if (allChipos.Checked || favoriteChiposOnly.Checked) return null;
                 object selected = chipoAreaPicker.SelectedItem;
                 return Equals(selected, FollowArea) ? locatedEncounterArea : selected as ExplorationArea;
             }
@@ -521,56 +638,136 @@ namespace StarbondMap
 
         private void EnableChipoAreaControls()
         {
-            chipoAreaPicker.Enabled = encounterAreas.Length != 0 && !allChipos.Checked;
+            chipoAreaPicker.Enabled = encounterAreas.Length != 0 && !allChipos.Checked && !favoriteChiposOnly.Checked;
             previousChipoArea.Enabled = nextChipoArea.Enabled = chipoAreaPicker.Enabled;
         }
 
         private void StepChipoArea(int direction)
         {
             int count = encounterAreas.Length;
-            if (count == 0 || allChipos.Checked) return;
+            if (count == 0 || allChipos.Checked || favoriteChiposOnly.Checked) return;
             int index = Array.IndexOf(encounterAreas, ActiveChipoArea);
             int next = index < 0 ? (direction > 0 ? 0 : count - 1) : (index + direction + count) % count;
             chipoAreaPicker.SelectedItem = encounterAreas[next];
         }
 
+        private sealed class ChipoProgressView
+        {
+            internal const string Historical = "历史档案", AccountPending = "账号待核对", ManualUnverified = "本机手动 · 账号待核对",
+                StandaloneScan = "本轮图鉴 · 账号待核对", SessionReward = "本会话到账 · 账号待核对";
+            internal readonly ScannedChipo Record;
+            internal readonly string Source;
+
+            internal ChipoProgressView(ScannedChipo record, string source)
+            {
+                Record = record;
+                Source = source;
+            }
+
+            internal string Badge
+            {
+                get
+                {
+                    string state;
+                    switch (Record == null ? null : Record.Status)
+                    {
+                        case "remaining": state = "剩 " + Record.Remaining.Value + " 次"; break;
+                        case "completed": state = "已领完"; break;
+                        case "undiscovered": state = Record.Description.Contains("无星结奖励") ? "未发现 · 无星结奖励" : "未发现"; break;
+                        case "no_reward": state = "无星结奖励"; break;
+                        default: state = "进度未知"; break;
+                    }
+                    if (Source == Historical) return state + "\n" + Historical;
+                    if (Source == AccountPending || Source == ManualUnverified || Source == StandaloneScan || Source == SessionReward)
+                        return state + "\n" + AccountPending;
+                    return state;
+                }
+            }
+        }
+
         private bool NeedsStarbonds(ChipoSpecies species)
         {
-            if (species.RewardGoal == 0) return false;
-            int? local = mapTools.Caught(species.Id);
-            if (local.HasValue) return local.Value >= 0 && local.Value < species.RewardGoal;
-            ScannedChipo progress;
-            return scannerProgress.TryGetValue(species.Id, out progress) &&
-                (progress.Status == "undiscovered" || progress.Status == "remaining");
+            return NeedsStarbonds(species, EffectiveChipoProgress(species));
         }
 
-        private bool FinishedStarbonds(ChipoSpecies species)
+        private static bool NeedsStarbonds(ChipoSpecies species, ChipoProgressView progress)
         {
-            int? local = mapTools.Caught(species.Id);
-            if (local.HasValue) return species.RewardGoal > 0 && local.Value == species.RewardGoal;
-            ScannedChipo progress;
-            return scannerProgress.TryGetValue(species.Id, out progress) && progress.Status == "completed";
+            return species.RewardGoal > 0 && progress.Record != null &&
+                (progress.Record.Status == "undiscovered" || progress.Record.Status == "remaining");
         }
 
-        private string ChipoProgress(ChipoSpecies species)
+        private ChipoProgressView EffectiveChipoProgress(ChipoSpecies species)
         {
-            int? local = mapTools.Caught(species.Id);
-            ScannedChipo recorded;
-            scannerProgress.TryGetValue(species.Id, out recorded);
-            if (local.HasValue)
-                return "手动 · " + MapToolState.DescribeCatch(local) + (recorded == null ? "" : "\n扫描 · " + recorded.Description);
-            if (recorded != null) return recorded.Description;
-            return species.RewardGoal == 0 ? "无星结奖励" : "进度未记录";
+            ScannedChipo live = DisplayLiveReward(species);
+            if (live != null) return new ChipoProgressView(live, IsCurrentChipoAccountVerified ? "实时到账" : ChipoProgressView.SessionReward);
+            ScannedChipo manual = ChipoManualRecord(species, DisplayManualChipoCount(species));
+            if (manual != null) return new ChipoProgressView(manual, IsCurrentChipoAccountVerified ? "手动修正" : ChipoProgressView.ManualUnverified);
+            ScannedChipo pending = DisplayPendingSessionChipoReward(species);
+            if (pending != null && IsStandaloneCatalogRun) return new ChipoProgressView(pending, ChipoProgressView.SessionReward);
+            ScannedChipo scanned = DisplayCatalogChipoScan(species);
+            if (scanned != null) return new ChipoProgressView(scanned, ChipoScanSource());
+            if (pending != null) return new ChipoProgressView(pending, ChipoProgressView.SessionReward);
+            if (species.RewardGoal == 0) return new ChipoProgressView(ScannerProgress.Create(species, "no_reward", null), null);
+            bool accountPending = HasUnverifiedChipoScan(species) || mapTools.HasUnverifiedLiveReward(species.Id);
+            return new ChipoProgressView(null, accountPending ? ChipoProgressView.AccountPending : null);
+        }
+
+        private string ChipoScanSource()
+        {
+            return IsHistoricalScannerProgress ? ChipoProgressView.Historical : IsStandaloneCatalogRun ? ChipoProgressView.StandaloneScan : "图鉴扫描";
+        }
+
+        private static ScannedChipo ChipoManualRecord(ChipoSpecies species, int? count)
+        {
+            if (!count.HasValue || species.RewardGoal <= 0 || count.Value < 0 || count.Value > species.RewardGoal) return null;
+            int remaining = species.RewardGoal - count.Value;
+            return ScannerProgress.Create(species, remaining == 0 ? "completed" : "remaining", remaining);
+        }
+
+        private string ChipoProgressDetails(ChipoSpecies species, ChipoProgressView progress)
+        {
+            var details = new List<string> { progress.Source == null ? progress.Badge : progress.Source + " · " +
+                (progress.Record == null ? "进度未知" : progress.Record.Description) };
+            ScannedChipo scan = DisplayCatalogChipoScan(species);
+            string scanSource = ChipoScanSource();
+            if (scan != null && progress.Source != scanSource) details.Add(scanSource + " · " + scan.Description);
+            if (scan == null && HasUnverifiedChipoScan(species)) details.Add("图鉴扫描 · 账号待核对");
+            ScannedChipo pending = DisplayPendingSessionChipoReward(species);
+            if (pending != null && progress.Source != ChipoProgressView.SessionReward)
+                details.Add("本会话到账 · 剩 " + pending.Remaining.Value + " 次 · 账号待核对");
+            if (progress.Source == "实时到账" && IsCurrentChipoAccountVerified)
+            {
+                ScannedChipo manual = ChipoManualRecord(species, DisplayManualChipoCount(species));
+                if (manual != null) details.Add("手动修正 · " + manual.Description);
+            }
+            ScannedChipo unverified = ChipoManualRecord(species, UnverifiedManualChipoCount(species));
+            if (unverified != null && progress.Source != ChipoProgressView.ManualUnverified)
+                details.Add(ChipoProgressView.ManualUnverified + " · " + unverified.Description);
+            return string.Join(Environment.NewLine, details);
         }
 
         private void RefreshChipoList()
         {
+            RefreshChipoListAtCurrentPage(true);
+        }
+
+        private void RefreshChipoListAtCurrentPage(bool keepCurrentPage)
+        {
             if (section == Section.Information) { ShowInformation(); return; }
-            if (section != Section.Chipo) return;
+            if (!IsChipoSection) return;
             SyncChipoRegions();
+            ChipoSpecies anchor = null;
+            if (keepCurrentPage)
+            {
+                var cards = chipoTiles.Controls.OfType<ChipoCard>();
+                var anchorCard = cards.FirstOrDefault(card => card.Focused) ?? cards.FirstOrDefault(card => card.Tag == chosenChipo);
+                anchor = anchorCard == null ? chipoView.Skip(chipoPage * chiposPerPage).FirstOrDefault() : (ChipoSpecies)anchorCard.Tag;
+            }
             chipoView = VisibleChipos().ToArray();
+            int index = Array.IndexOf(chipoView, anchor);
+            if (!keepCurrentPage) chipoPage = 0;
+            else if (index >= 0) chipoPage = index / chiposPerPage;
             RenderChipoPage();
-            refreshScanner.Enabled = chooseScanner.Enabled = chipoCatalog != null && !scannerReading;
             ShowChipoStatus();
         }
 
@@ -587,6 +784,7 @@ namespace StarbondMap
             chipoTiles.SuspendLayout();
             try
             {
+                chipoTiles.FlowDirection = pages == 0 ? FlowDirection.TopDown : FlowDirection.LeftToRight;
                 foreach (Control old in chipoTiles.Controls.Cast<Control>().ToArray())
                 {
                     chipoDetails.SetToolTip(old, null);
@@ -596,34 +794,84 @@ namespace StarbondMap
                 {
                     Rectangle portrait;
                     portraitCells.TryGetValue(item.Id, out portrait);
-                    Color badge = FinishedStarbonds(item) ? Color.FromArgb(228, 241, 228) :
-                        NeedsStarbonds(item) ? Theme.PaleTeal : Theme.DisabledFill;
-                    Color ink = FinishedStarbonds(item) ? Color.FromArgb(42, 88, 63) : Theme.Teal;
-                    string description = ChipoProgress(item);
-                    var entry = new ChipoCard(item, description, badge, ink, chipoPortraits, portrait);
+                    ChipoProgressView progress = EffectiveChipoProgress(item);
+                    bool completed = progress.Record != null && progress.Record.Status == "completed";
+                    Color badge = completed ? Color.FromArgb(228, 241, 228) : NeedsStarbonds(item, progress) ? Theme.PaleTeal : Theme.DisabledFill;
+                    Color ink = completed ? Color.FromArgb(42, 88, 63) : Theme.Teal;
+                    string details = ChipoProgressDetails(item, progress);
+                    var entry = new ChipoCard(item, progress.Badge, badge, ink, chipoPortraits, portrait, mapTools.IsFavoriteChipo(item.Id));
+                    entry.ProgressDetails = details;
                     entry.Size = new Size(chipoCardWidth, chipoCardHeight);
                     HighlightChipo(entry);
                     entry.Click += (s, e) => SelectChipo(item);
                     chipoTiles.Controls.Add(entry);
-                    chipoDetails.SetToolTip(entry, item.Label + "\n" + description);
+                    chipoDetails.SetToolTip(entry, item.Label + Environment.NewLine + details);
                     if (item == focusedSpecies) restoredFocus = entry;
                 }
                 if (pages == 0 && chipoCatalog != null)
                 {
-                    var empty = TextLabel(pendingChipos.Checked ? "没有符合筛选的已确认待补齐奇波。" : "没有符合当前范围和搜索条件的奇波。", 33);
-                    empty.AutoSize = true;
-                    empty.Margin = new Padding(1, 10, 0, 0);
-                    chipoTiles.Controls.Add(empty);
+                    ShowEmptyChipoPage();
                 }
             }
             finally { chipoTiles.ResumeLayout(true); }
-            editCaught.Enabled = mapToolsReady && chosenChipo != null && chosenChipo.RewardGoal != 0 &&
-                chipoTiles.Controls.OfType<ChipoCard>().Any(card => card.Tag == chosenChipo);
+            UpdateChipoProgressActions();
             if (focusedSpecies != null)
             {
                 if (restoredFocus != null) restoredFocus.Focus();
                 else chipoQuery.Focus();
             }
+        }
+
+        private void ShowEmptyChipoPage()
+        {
+            bool searching = chipoQuery.Text.Trim().Length != 0;
+            string message, action = null;
+            Control input = null;
+            if (favoriteChiposOnly.Checked && !chipoCatalog.Any(item => mapTools.IsFavoriteChipo(item.Id)))
+            {
+                message = "还没有收藏。可在图鉴选中卡片后点「收藏奇波」。";
+                if (section == Section.FavoriteChipo) action = "浏览全部图鉴";
+                else
+                {
+                    action = "关闭只看收藏";
+                    input = favoriteChiposOnly;
+                }
+            }
+            else if (searching)
+            {
+                message = favoriteChiposOnly.Checked ? "当前筛选的收藏中没有匹配的名称或编号。" : "当前范围和筛选中没有匹配的名称或编号。";
+                action = "清除搜索";
+                input = chipoQuery;
+            }
+            else if (pendingChipos.Checked)
+            {
+                message = favoriteChiposOnly.Checked ? "收藏中暂无已确认待补齐的奇波。" : "当前范围暂无已确认待补齐的奇波。";
+                action = "关闭待补齐";
+                input = pendingChipos;
+            }
+            else message = "当前范围暂无奇波，可切换子区或查看全部图鉴。";
+            var empty = TextLabel(message, 33);
+            empty.AutoSize = true;
+            empty.MaximumSize = new Size(Math.Max(150, chipoPane.Width - 12), 0);
+            empty.Margin = new Padding(1, 7, 0, 3);
+            chipoTiles.Controls.Add(empty);
+            if (action == null) return;
+            var reset = Button(action);
+            reset.Click += (s, e) =>
+            {
+                if (input == null)
+                {
+                    OpenMapSearch(Section.Chipo);
+                    pendingChipos.Checked = false;
+                    allChipos.Checked = true;
+                    sectionButtons[3].Focus();
+                    return;
+                }
+                if (input == chipoQuery) chipoQuery.Clear();
+                else ((CheckBox)input).Checked = false;
+                input.Focus();
+            };
+            chipoTiles.Controls.Add(reset);
         }
 
         private void SyncChipoRegions()
@@ -644,30 +892,32 @@ namespace StarbondMap
         private void HighlightChipo(ChipoCard tile)
         {
             tile.Selected = tile.Tag == chosenChipo;
-            tile.AccessibleDescription = tile.Selected ? "当前地图目标" : "在地图显示刷新点";
+            tile.AccessibleDescription = (tile.Selected ? "当前地图目标" : "在地图显示刷新点") + "。" + tile.ProgressDetails;
             tile.Invalidate();
         }
 
         private void SelectChipo(ChipoSpecies species)
         {
             chosenChipo = species;
+            favoriteChipoError = chipoCorrectionError = null;
             chosenSpawn = null;
             centerChipo = true;
             browseSelectedChipo = true;
             foreach (ChipoCard tile in chipoTiles.Controls.OfType<ChipoCard>()) HighlightChipo(tile);
-            editCaught.Enabled = mapToolsReady && species.RewardGoal != 0;
+            UpdateChipoProgressActions();
             StartLiveCapture();
             if (!BrowseSelectedChipoRegion()) UpdateChipoSpawns();
         }
 
         private bool BrowseSelectedChipoRegion()
         {
-            if (!browseSelectedChipo || section != Section.Chipo || currentMap == null) return false;
+            if (!browseSelectedChipo || !IsChipoSection || currentMap == null) return false;
             browseSelectedChipo = false;
             bool exactHere = points == null ? chosenChipo.SpawnRegions.Contains(currentMap.Id) :
                 points.Any(point => point.ChipoIds.Contains(chosenChipo.Id));
-            if (exactHere || chosenChipo.Habitats[currentMap.Id].Any() ||
-                (!allChipos.Checked && chosenChipo.Regions.Contains(currentMap.Id))) return false;
+            bool preferSpawnRegion = favoriteChiposOnly.Checked && chosenChipo.SpawnRegions.Length != 0;
+            if (exactHere || (!preferSpawnRegion && chosenChipo.Habitats[currentMap.Id].Any()) ||
+                (!allChipos.Checked && !favoriteChiposOnly.Checked && chosenChipo.Regions.Contains(currentMap.Id))) return false;
             string[] targetRegions = chosenChipo.SpawnRegions.Length > 0 ? chosenChipo.SpawnRegions : chosenChipo.Regions;
             MapDefinition region = maps.Items.OfType<MapDefinition>().FirstOrDefault(map => targetRegions.Contains(map.Id));
             if (region == null || region == currentMap) return false;
@@ -686,6 +936,7 @@ namespace StarbondMap
         private void LoadChipoSpawns()
         {
             chosenSpawn = null;
+            remainingChipoSpawns = null;
             chipoSpawns = NoGuidePoints;
             habitatOnly = false;
             if (chosenChipo != null && currentMap != null && points != null)
@@ -707,7 +958,7 @@ namespace StarbondMap
         {
             if (chosenSpawn != null) return chosenSpawn;
             if (chosenChipo == null) return null;
-            var candidates = chipoSpawns.OrderBy(point => point.ConditionalSpawnFor(chosenChipo.Id));
+            var candidates = RemainingChipoSpawns().OrderBy(point => point.ConditionalSpawnFor(chosenChipo.Id));
             if (atlas.Current && atlas.Player.HasValue)
             {
                 PointF origin = atlas.Player.Value;
@@ -716,9 +967,134 @@ namespace StarbondMap
             return candidates.FirstOrDefault();
         }
 
+        private Tuple<string, string> ChipoRouteKey()
+        {
+            return currentMap == null || chosenChipo == null ? null : Tuple.Create(currentMap.Id, chosenChipo.Id);
+        }
+
+        private List<string> CompletedChipoSpawns()
+        {
+            Tuple<string, string> key = ChipoRouteKey();
+            List<string> completed;
+            return key != null && completedChipoRoutes.TryGetValue(key, out completed) ? completed : null;
+        }
+
+        private WikiPoint[] RemainingChipoSpawns()
+        {
+            if (habitatOnly) return chipoSpawns;
+            if (remainingChipoSpawns != null) return remainingChipoSpawns;
+            List<string> completed = CompletedChipoSpawns();
+            remainingChipoSpawns = completed == null ? chipoSpawns :
+                chipoSpawns.Where(point => !completed.Contains(point.Id)).ToArray();
+            return remainingChipoSpawns;
+        }
+
+        private WikiPoint CurrentCapturableSpawn()
+        {
+            WikiPoint target = atlas.GuideTarget;
+            List<string> completed = CompletedChipoSpawns();
+            return IsChipoSection && !AccountActionRunning && !sceneChangePending && calibrationFrame == null &&
+                chosenChipo != null && currentMap != null && target != null && !habitatOnly &&
+                chipoSpawns.Contains(target) && target.ChipoIds.Contains(chosenChipo.Id) &&
+                (completed == null || !completed.Contains(target.Id)) ? target : null;
+        }
+
+        private void CompleteCurrentChipoSpawn()
+        {
+            WikiPoint target = CurrentCapturableSpawn();
+            if (target == null) return;
+            List<string> completed = CompletedChipoSpawns();
+            if (completed == null)
+            {
+                completed = new List<string>();
+                completedChipoRoutes.Add(ChipoRouteKey(), completed);
+            }
+            completed.Add(target.Id);
+            remainingChipoSpawns = null;
+            chosenSpawn = null;
+            centerChipo = true;
+            UpdateMapGuide();
+            CenterChipoPreview();
+        }
+
+        private void UndoChipoSpawn()
+        {
+            List<string> completed = CompletedChipoSpawns();
+            if (completed == null || completed.Count == 0) return;
+            string id = completed[completed.Count - 1];
+            completed.RemoveAt(completed.Count - 1);
+            if (completed.Count == 0) completedChipoRoutes.Remove(ChipoRouteKey());
+            remainingChipoSpawns = null;
+            chosenSpawn = habitatOnly ? null : chipoSpawns.FirstOrDefault(point => point.Id == id);
+            centerChipo = chosenSpawn != null;
+            UpdateMapGuide();
+            CenterChipoPreview();
+        }
+
+        private void ResetChipoRoute()
+        {
+            Tuple<string, string> key = ChipoRouteKey();
+            if (key == null || !completedChipoRoutes.Remove(key)) return;
+            remainingChipoSpawns = null;
+            chosenSpawn = null;
+            centerChipo = true;
+            UpdateMapGuide();
+            CenterChipoPreview();
+        }
+
+        private void ToggleFavoriteChipo()
+        {
+            if (!mapToolsReady || chosenChipo == null) return;
+            try { mapTools.ToggleFavoriteChipo(chosenChipo.Id); }
+            catch (Exception error)
+            {
+                favoriteChipoError = "收藏保存失败。" + error.Message;
+                ShowChipoStatus();
+                return;
+            }
+            favoriteChipoError = null;
+            ClearUnfavoritedChipoTarget();
+            RefreshChipoList();
+        }
+
+        private bool ClearUnfavoritedChipoTarget()
+        {
+            if (!favoriteChiposOnly.Checked || chosenChipo == null || mapTools.IsFavoriteChipo(chosenChipo.Id)) return false;
+            chosenChipo = null;
+            centerChipo = false;
+            browseSelectedChipo = false;
+            UpdateChipoSpawns();
+            return true;
+        }
+
+        private void ShowChipoActions()
+        {
+            favoriteChipo.Enabled = mapToolsReady && chosenChipo != null;
+            favoriteChipo.Text = chosenChipo != null && mapTools.IsFavoriteChipo(chosenChipo.Id) ? "取消收藏" : "收藏奇波";
+            completeChipoSpawn.Enabled = CurrentCapturableSpawn() != null;
+            completeChipoSpawn.Text = GuideCompletionLabel();
+            List<string> completed = CompletedChipoSpawns();
+            undoChipoSpawn.Enabled = resetChipoRoute.Enabled = completed != null && completed.Count != 0;
+            UpdateChipoProgressActions();
+        }
+
+        private void UpdateChipoProgressActions()
+        {
+            bool archive = IsHistoricalScannerProgress || IsStandaloneCatalogRun;
+            bool accountPending = !IsCurrentChipoAccountVerified && mapTools.ScannerAccount != null;
+            bool idle = !scannerReading && !AccountActionRunning;
+            editCaught.Enabled = idle && mapToolsReady && CanEditManualChipoProgress && !archive && !accountPending &&
+                chosenChipo != null && chosenChipo.RewardGoal > 0 &&
+                chipoTiles.Controls.OfType<ChipoCard>().Any(card => card.Tag == chosenChipo);
+            chooseScanner.Enabled = chipoCatalog != null && idle;
+            refreshScanner.Enabled = chooseScanner.Enabled && scannerPath != null;
+            returnToCurrentChipo.Available = CanReturnToCurrentChipoProgress;
+            returnToCurrentChipo.Enabled = chooseScanner.Enabled;
+        }
+
         private void CenterChipoPreview()
         {
-            if (!centerChipo || section != Section.Chipo || raster == null) return;
+            if (!centerChipo || !IsChipoSection || raster == null) return;
             WikiPoint target = ChipoTarget();
             if (target == null) return;
             centerChipo = false;
@@ -727,29 +1103,49 @@ namespace StarbondMap
 
         private void ShowChipoStatus()
         {
-            if (section != Section.Chipo) return;
+            if (!IsChipoSection) return;
+            ShowChipoActions();
             if (chipoCatalog == null)
             {
                 chipoSummary.Text = "奇波图鉴";
                 chipoStatus.Text = catalogError ?? "正在读取公测图鉴…";
+                chipoStoryHint.Text = "";
                 return;
             }
             ExplorationArea area = ActiveChipoArea;
-            string scope = allChipos.Checked ? "全部图鉴" : currentMap == null ? "正在读取地区" :
+            string scope = favoriteChiposOnly.Checked ? "我的收藏" : allChipos.Checked ? "全部图鉴" : currentMap == null ? "正在读取地区" :
                 area == null ? currentMap.Name : area.Name + (chipoAreaRoster.ContainsKey(area.Id) ? "" : " · 地图点位参考");
-            bool waiting = area == null && !allChipos.Checked && Equals(chipoAreaPicker.SelectedItem, FollowArea);
+            bool waiting = area == null && !allChipos.Checked && !favoriteChiposOnly.Checked && Equals(chipoAreaPicker.SelectedItem, FollowArea);
             string summary = scope + " · " + chipoView.Length + " 种";
+            string storyHint = null;
             if (chosenChipo != null)
             {
                 WikiPoint target = ChipoTarget();
-                string pointsText = points == null && currentMap != null ? pointsStatus : target == null ? "本区暂无核验刷新点" :
-                    habitatOnly ? chipoSpawns.Length + " 处图鉴栖息地参考" : chipoSpawns.Length + " 处刷新点";
+                storyHint = ChipoSpawnStory.Describe(chosenChipo, target, mapTools.MainStory);
+                int completed = chipoSpawns.Length - RemainingChipoSpawns().Length;
+                string pointsText = points == null && currentMap != null ? pointsStatus : chipoSpawns.Length == 0 ? "本区暂无核验刷新点" :
+                    habitatOnly ? chipoSpawns.Length + " 处图鉴栖息地参考" :
+                    completed == chipoSpawns.Length ? "当前范围本轮已抓完" :
+                    "本轮已抓 " + completed + "/" + chipoSpawns.Length + " 处";
                 if (target != null && target.ConditionalSpawnFor(chosenChipo.Id)) pointsText += " · 条件或随机分布";
-                summary = (area != null || waiting ? scope + " · " : "") + chosenChipo.Name + " · " + pointsText;
+                summary = (area != null || waiting || favoriteChiposOnly.Checked ? scope + " · " : "") + chosenChipo.Name + " · " + pointsText;
             }
             if (waiting) summary += " · 等待定位到子区";
             chipoSummary.Text = summary;
-            chipoStatus.Text = scannerProblem ?? (scannerReading ? "正在读取扫描记录…" : "");
+            if (chipoStoryHint.Text != (storyHint ?? ""))
+            {
+                chipoStoryHint.Text = storyHint ?? "";
+                chipoDetails.SetToolTip(chipoStoryHint, storyHint);
+            }
+            string status = favoriteChipoError ?? chipoCorrectionError ?? scannerProblem ?? catalogRunFailure ?? liveRewardFailure ??
+                (scannerReading ? "正在读取扫描档案…" : liveRewardStatus) ?? "";
+            if (chipoStatus.Text != status)
+            {
+                chipoStatus.Text = status;
+                chipoDetails.SetToolTip(chipoStatus, status.Length == 0 ? null : status);
+            }
+            string source = ScannerSourceDescription;
+            if (chipoDetails.GetToolTip(chipoOptions) != (source ?? "")) chipoDetails.SetToolTip(chipoOptions, source);
         }
 
         private void SetEncounterAreas(ExplorationArea[] areas)
@@ -786,51 +1182,29 @@ namespace StarbondMap
 
         private void UpdateEncounterArea()
         {
-            if (encounterAreas.Length != 0 && Fresh && atlas.Current && atlas.Player.HasValue)
+            bool positioned = Fresh && atlas.Current && atlas.Player.HasValue;
+            if (encounterAreas.Length != 0 && positioned)
                 locatedEncounterArea = ExplorationArea.AtPosition(encounterAreas, atlas.Player.Value, locatedEncounterArea);
             ExplorationArea area = null;
             bool waiting = false;
             if (section == Section.Encounter)
             {
                 bool automaticArea = Equals(encounterAreaPicker.SelectedItem, FollowArea);
-                area = automaticArea ? locatedEncounterArea : encounterAreaPicker.SelectedItem as ExplorationArea;
+                area = automaticArea ? (positioned ? locatedEncounterArea : null) : encounterAreaPicker.SelectedItem as ExplorationArea;
                 waiting = automaticArea && area == null;
             }
-            atlas.SetHighlightedArea(section == Section.Chipo ? ActiveChipoArea : area, section == Section.Encounter);
-            if (area == displayedEncounterArea && waiting == waitingForEncounterArea) return;
+            atlas.SetHighlightedArea(IsChipoSection ? ActiveChipoArea : area, section == Section.Encounter);
+            if (chosen != null && chosen.IsReferencePoint && !atlas.PointShown(chosen)) ClearMapSelection();
             displayedEncounterArea = area;
             waitingForEncounterArea = waiting;
-            if (atlas.SelectedLocal != null && (waiting || !atlas.ShowsLocalEncounter(atlas.SelectedLocal)))
-            {
-                atlas.SelectedLocal = null;
-                if (actionStatus.Text == mapSelection.Text) actionStatus.Text = "";
-                mapSelection.Text = "";
-            }
-            if (section == Section.Encounter && chosen != null && chosen.Feature != WikiFeature.None &&
-                (waiting || (area != null && chosen.AreaId != area.Id)))
-            {
-                chosen = atlas.Selected = null;
-                if (actionStatus.Text == mapSelection.Text) actionStatus.Text = "";
-                mapSelection.Text = "";
-            }
-            RefreshEncounterRecordList();
-        }
-
-        private bool EncounterRecordInArea(Encounter record)
-        {
-            if (displayedEncounterArea == null) return true;
-            string key = record.WikiPointKey ?? record.Key;
-            WikiPoint point = encounterPoints.FirstOrDefault(candidate => candidate.Id == key) ??
-                encounterPoints.FirstOrDefault(candidate => candidate.Keys.Contains(key));
-            return point != null ? point.AreaId == displayedEncounterArea.Id : displayedEncounterArea.Contains(record.Location);
         }
 
         private void ShowEncounterAreaProgress(IEnumerable<WikiPoint> scoped)
         {
-            if (points == null || waitingForEncounterArea || !storeReady)
+            if (points == null || currentMap == null || waitingForEncounterArea || !storeReady)
             {
                 foreach (EncounterFilterTile tile in encounterKinds) tile.SetCount("—");
-                encounterAreaProgress.Text = points == null ? (string.IsNullOrEmpty(pointsStatus) ? "正在读取奇遇点位。" : pointsStatus) :
+                encounterAreaProgress.Text = points == null || currentMap == null ? (string.IsNullOrEmpty(pointsStatus) ? "正在读取奇遇点位。" : pointsStatus) :
                     !storeReady ? "等待本机奇遇进度。" :
                     Fresh && atlas.Current ? "当前位置暂无唯一子区，请手选子区。" : "等待角色定位以确定子区。";
                 return;
@@ -840,7 +1214,7 @@ namespace StarbondMap
             int completed = 0, total = 0;
             foreach (EncounterFilterTile tile in encounterKinds)
             {
-                WikiPoint[] category = scoped.Where(point => point.Feature == (WikiFeature)tile.Tag).ToArray();
+                WikiPoint[] category = scoped.Where(point => point.EncounterKind == (WikiFeature)tile.Tag).ToArray();
                 int count = category.Count(IsCompleted);
                 tile.SetCount(count + "/" + category.Length);
                 completed += count;
@@ -852,7 +1226,7 @@ namespace StarbondMap
         private void UpdateMapGuide()
         {
             UpdateEncounterArea();
-            if (section == Section.Chipo)
+            if (IsChipoSection)
             {
                 ExplorationArea area = ActiveChipoArea;
                 if (area != displayedChipoArea)
@@ -867,21 +1241,23 @@ namespace StarbondMap
                     RefreshChipoList();
                     WikiPoint previousSpawn = chosenSpawn;
                     LoadChipoSpawns();
-                    if (previousSpawn != null && chipoSpawns.Contains(previousSpawn)) chosenSpawn = previousSpawn;
+                    if (previousSpawn != null && RemainingChipoSpawns().Contains(previousSpawn)) chosenSpawn = previousSpawn;
                 }
                 WikiPoint chipoTarget = ChipoTarget();
                 atlas.SetEncounterDisplay(0, false);
                 string speciesId = chosenChipo == null ? null : chosenChipo.Id;
                 Rectangle portrait = Rectangle.Empty;
                 if (speciesId != null) portraitCells.TryGetValue(speciesId, out portrait);
-                atlas.SetGuide(chipoSpawns, chipoTarget, speciesId, habitatOnly, chipoPortraits, portrait);
+                atlas.SetGuide(RemainingChipoSpawns(), chipoTarget, speciesId, habitatOnly, chipoPortraits, portrait);
                 ShowMapChrome();
                 ShowChipoStatus();
+                SyncEncounterHotkey();
                 return;
             }
             WikiPoint target = null;
-            IEnumerable<WikiPoint> scoped = displayedEncounterArea == null ? encounterPoints :
-                encounterPoints.Where(point => point.AreaId == displayedEncounterArea.Id);
+            IEnumerable<WikiPoint> scoped = displayedEncounterArea == null ? encounterPoints.Concat(referencePoints) :
+                encounterPoints.Where(point => point.AreaId == displayedEncounterArea.Id)
+                    .Concat(referencePoints.Where(point => displayedEncounterArea.Contains(point.Location)));
             bool encounters = section == Section.Encounter;
             int checkedKinds = 0;
             if (encounters)
@@ -890,25 +1266,41 @@ namespace StarbondMap
                     if (tile.Checked) checkedKinds |= 1 << (int)tile.Tag;
                 ShowEncounterAreaProgress(scoped);
             }
-            atlas.SetEncounterDisplay(encounters ? (int?)checkedKinds : null, encounters, encounters && showHiddenEncounters.Checked);
+            atlas.SetEncounterDisplay(encounters ? (int?)checkedKinds : null, encounters);
             if (section == Section.Encounter && nearbyEncounters.Checked)
             {
                 var kinds = new HashSet<WikiFeature>(encounterKinds.Where(option => option.Checked).Select(option => (WikiFeature)option.Tag));
                 if (kinds.Count == 0) encounterGuideText = "请勾选要找的奇遇类型。";
+                else if (points == null || currentMap == null) encounterGuideText = "奇遇点位尚未就绪。";
                 else if (!storeReady) encounterGuideText = "需要先读取本机完成记录。";
+                else if (sceneChangePending) encounterGuideText = "等待场景切换完成后恢复指引。";
                 else if (!atlas.Current || !atlas.Player.HasValue || !Fresh) encounterGuideText = "等待角色定位后指引最近点位。";
                 else if (waitingForEncounterArea) encounterGuideText = "请选择要探索的子区后开始指引。";
                 else
                 {
-                    target = NearestEncounter(scoped.Where(point => !atlas.TemporarilyHidden(point)), atlas.Player.Value, kinds, IsCompleted,
-                        onlyAerial.Checked ? (Func<WikiPoint, bool>)(point => mapTools.IsAerial(currentMap.Id, point.Id)) : null);
-                    encounterGuideText = target == null ? (onlyAerial.Checked ? "本区暂无可指引的已标注空中奇遇。" :
-                        "本区暂无可指引的未完成奇遇。") : "最近未完成 · " + target.FeatureLabel + " · " + target.Name;
+                    Func<WikiPoint, bool> aerial = onlyAerial.Checked ? (Func<WikiPoint, bool>)(point => mapTools.IsAerial(currentMap.Id, point.Id)) : null;
+                    target = NearestEncounter(scoped.Where(atlas.PointShown),
+                        atlas.Player.Value, kinds, IsCompleted, aerial);
+                    encounterGuideText = target == null ? EncounterEmptyGuide(scoped, kinds, aerial) :
+                        "最近未完成 · " + target.FeatureLabel + " · " + target.Name;
                 }
             }
             atlas.SetGuide(NoGuidePoints, target);
+            if (encounters && ((chosen != null && chosen.FeatureLabel != null && !atlas.PointShown(chosen)) ||
+                (atlas.SelectedLocal != null && !atlas.ShowsLocalEncounter(atlas.SelectedLocal)))) ClearMapSelection();
             ShowMapChrome();
             UpdateEncounterHint();
+        }
+
+        private string EncounterEmptyGuide(IEnumerable<WikiPoint> scoped, HashSet<WikiFeature> kinds, Func<WikiPoint, bool> aerial)
+        {
+            WikiPoint[] selected = scoped.Where(point => kinds.Contains(point.EncounterKind)).ToArray();
+            if (selected.Length == 0) return "当前范围没有所选类型的点位。";
+            WikiPoint[] unfinished = selected.Where(point => !IsCompleted(point)).ToArray();
+            if (unfinished.Length == 0) return "当前范围内所选类型的点位均已完成。";
+            WikiPoint[] candidates = aerial == null ? unfinished : unfinished.Where(aerial).ToArray();
+            if (candidates.Length == 0) return "未完成点位中没有已标注的空中奇遇。";
+            return "当前范围没有可指引的未完成点位。";
         }
 
         internal static WikiPoint NearestEncounter(IEnumerable<WikiPoint> source, PointF player, HashSet<WikiFeature> kinds,
@@ -918,7 +1310,7 @@ namespace StarbondMap
             double best = double.PositiveInfinity;
             foreach (WikiPoint point in source)
             {
-                if (!kinds.Contains(point.Feature) || completed(point) || (aerial != null && !aerial(point))) continue;
+                if (!kinds.Contains(point.EncounterKind) || completed(point) || (aerial != null && !aerial(point))) continue;
                 double distance = Similarity.Distance(player, point.Location);
                 if (distance < best) { closest = point; best = distance; }
             }
@@ -967,24 +1359,50 @@ namespace StarbondMap
         private void EditChipoProgress()
         {
             ChipoSpecies species = chosenChipo;
-            if (species == null || species.RewardGoal == 0 || !mapToolsReady) return;
-            using (var dialog = SmallDialog(species.Label, 310, 119))
+            if (!editCaught.Enabled || species == null) return;
+            int epoch = rewardEpoch;
+            string account = rewardAccount;
+            ChipoProgressView progress = EffectiveChipoProgress(species);
+            string current = ChipoProgressDetails(species, progress);
+            if (progress.Source == "实时到账") current += Environment.NewLine + "卡片采用实时到账，手动值保存在本机供核对。";
+            const int dialogWidth = 460;
+            int detailsHeight = TextRenderer.MeasureText(current, Font, new Size(dialogWidth - 24, int.MaxValue),
+                TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix).Height + 12;
+            using (var dialog = SmallDialog("修正次数 · " + species.Label, dialogWidth, detailsHeight + 119))
             {
+                var details = new Label { Text = current, Dock = DockStyle.Top, Height = detailsHeight,
+                    Padding = new Padding(0, 0, 0, 8), UseMnemonic = false };
                 var values = Combo("已星结次数");
                 values.Dock = DockStyle.Top;
-                values.Items.Add("使用扫描记录");
-                for (int count = 0; count <= species.RewardGoal; count++) values.Items.Add(MapToolState.DescribeCatch(count));
-                values.SelectedIndex = mapTools.Caught(species.Id).GetValueOrDefault(-1) + 1;
+                values.Items.Add("清除手动修正，使用自动读数");
+                for (int count = 0; count <= species.RewardGoal; count++) values.Items.Add("已计 " + count + " 次 · 剩 " + (species.RewardGoal - count) + " 次");
+                ScannedChipo savedManual = ChipoManualRecord(species, DisplayManualChipoCount(species));
+                values.SelectedIndex = savedManual == null ? 0 : species.RewardGoal - (int)savedManual.Remaining.Value + 1;
+                var label = TextLabel("已计星结次数", 23);
+                label.Dock = DockStyle.Top;
                 AddDialogButtons(dialog);
                 dialog.Controls.Add(values);
+                dialog.Controls.Add(label);
+                dialog.Controls.Add(details);
                 if (dialog.ShowDialog(this) != DialogResult.OK) return;
+                if (epoch != rewardEpoch || account != rewardAccount || !editCaught.Enabled)
+                {
+                    chipoCorrectionError = "游戏会话或档案已变化，请重新打开「修正次数」。";
+                    ShowChipoStatus();
+                    return;
+                }
                 int? countValue = values.SelectedIndex == 0 ? null : (int?)(values.SelectedIndex - 1);
                 try
                 {
-                    mapTools.SetCaught(species.Id, countValue);
+                    SaveManualChipoCount(species, countValue);
+                    chipoCorrectionError = null;
                     RefreshChipoList();
                 }
-                catch (Exception error) { chipoStatus.Text = "星结进度保存失败。" + error.Message; }
+                catch (Exception error)
+                {
+                    chipoCorrectionError = "星结进度保存失败。" + error.Message;
+                    ShowChipoStatus();
+                }
             }
         }
 

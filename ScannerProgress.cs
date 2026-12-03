@@ -25,6 +25,7 @@ namespace StarbondMap
     internal static class ScannerProgress
     {
         internal const string DatabaseName = "星结进度.sqlite3";
+        internal const int StoredNoReward = -2, StoredUndiscovered = -1;
         private const string DefaultProfile = "默认";
         private const int ReadOnlyUri = 0x01 | 0x40, ReadWrite = 0x02, Ok = 0, Row = 100, Done = 101, Integer = 1, Null = 5;
         private const int MaxTextBytes = 320;
@@ -96,6 +97,20 @@ namespace StarbondMap
         {
             string description = Describe(entry.RewardGoal, status, remaining);
             return description == null ? null : new ScannedChipo(status, description, remaining);
+        }
+
+        internal static int Encode(ScannedChipo record)
+        {
+            if (record.Status == "no_reward") return StoredNoReward;
+            if (record.Status == "undiscovered") return StoredUndiscovered;
+            return (int)record.Remaining.Value;
+        }
+
+        internal static ScannedChipo Decode(ChipoSpecies species, int value)
+        {
+            if (value == StoredNoReward) return Create(species, "no_reward", null);
+            if (value == StoredUndiscovered) return Create(species, "undiscovered", null);
+            return Create(species, value == 0 ? "completed" : "remaining", value);
         }
 
         internal static void WriteNew(string file, IEnumerable<ChipoSpecies> catalog, IDictionary<string, ScannedChipo> records)

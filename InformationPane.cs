@@ -4,6 +4,7 @@ using System.Diagnostics;
 using System.Drawing;
 using System.IO;
 using System.Linq;
+using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Forms;
@@ -14,16 +15,96 @@ namespace StarbondMap
     {
         private const int PageWait = 5500, HomeLoadWait = 35000, TransitionWait = 650;
         private static readonly Point CloseGamePage = new Point(1868, 45);
+        private static readonly Regex NativeCatalogName = new Regex(@"^星结扫描-[0-9]{8}-[0-9]{6}-[a-f0-9]{32}\.sqlite3$",
+            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
         private readonly Panel informationPane = new Panel();
         private readonly Button stopInformation = Button("结束操作"), confirmInformation = Button("核对等级"),
-            viewTaskImage = Button("查看主线原图");
+            viewTaskImage = Button("查看主线原图"), supplementInformation = Button("补扫漏项");
         private readonly TextBox informationText = new TextBox { ReadOnly = true, Multiline = true,
             ScrollBars = ScrollBars.Vertical, Dock = DockStyle.Fill, AccessibleName = "账号信息和图鉴扫描状态" };
         private CancellationTokenSource accountRun;
         private CatalogScanRun activeScanner;
-        private string informationStatus, scanStatus;
+        private CatalogSupplement recentCatalogSupplement;
+        private int catalogArchiveRevision;
+        private string informationStatus, scanStatus, catalogRunFailure;
         private Task<bool> recognitionSetup;
         private bool AccountActionRunning { get { return accountRun != null; } }
+        private bool CanSupplementCatalog
+        {
+            get
+            {
+                return mapToolsReady && !AccountActionRunning && !scannerReading && !mapTools.HistoricalScannerSelected &&
+                    (recentCatalogSupplement != null || HasLoadedCatalogSupplement);
+            }
+        }
+
+        private bool HasLoadedCatalogSupplement
+        {
+            get
+            {
+                return scannerProblem == null && mapTools.ScannerIsCurrentRun && mapTools.ScannerPath != null &&
+                    string.Equals(mapTools.ScannerPath, scannerLoadedPath, StringComparison.OrdinalIgnoreCase) &&
+                    chipoCatalog != null && scannerProgress.Count > 0 && scannerProgress.Count < chipoCatalog.Length;
+            }
+        }
+
+        private sealed class CatalogSupplement
+        {
+            internal readonly string Path, Account;
+            internal readonly bool VerifiedBase;
+            internal readonly Dictionary<string, ScannedChipo> Previous;
+
+            internal CatalogSupplement(string path, string account, bool verifiedBase, IDictionary<string, ScannedChipo> previous)
+            {
+                Path = path;
+                Account = account;
+                VerifiedBase = verifiedBase;
+                Previous = new Dictionary<string, ScannedChipo>(previous, StringComparer.Ordinal);
+            }
+        }
+
+        internal static string LatestNativeCatalogArchive(string folder)
+        {
+            return Directory.Exists(folder) ? Directory.EnumerateFiles(folder, "星结扫描-*.sqlite3")
+                .Select(file => new FileInfo(file)).Where(file => NativeCatalogName.IsMatch(file.Name))
+                .OrderByDescending(file => file.Name.Substring(0, 20), StringComparer.Ordinal)
+                .ThenByDescending(file => file.LastWriteTimeUtc).ThenByDescending(file => file.Name, StringComparer.Ordinal)
+                .Select(file => file.FullName).FirstOrDefault() : null;
+        }
+
+        private async void LoadRecentCatalogSupplement()
+        {
+            int revision = catalogArchiveRevision;
+            string selected = mapTools.ScannerPath, account = mapTools.ScannerAccount;
+            try
+            {
+                CatalogSupplement recent = await Task.Run(() =>
+                {
+                    string path = LatestNativeCatalogArchive(mapTools.ScannerArchiveFolder);
+                    if (path == null || !RuntimeSetup.HasScanStorage()) return null;
+                    ChipoSpecies[] catalog = WikiClient.LoadChipoCatalog(CancellationToken.None);
+                    var records = ScannerProgress.Read(path, catalog);
+                    if (records.Count == 0 || records.Count >= catalog.Length) return null;
+                    bool verified = account != null && string.Equals(path, selected, StringComparison.OrdinalIgnoreCase);
+                    return new CatalogSupplement(path, verified ? account : null, verified, records);
+                });
+                if (!closing && revision == catalogArchiveRevision)
+                {
+                    recentCatalogSupplement = recent;
+                    UpdateAccountButtons();
+                }
+            }
+            catch (Exception error) { Trace.TraceWarning("无法读取最近图鉴档案。{0}", error.GetBaseException().Message); }
+        }
+
+        private CatalogSupplement SelectCatalogSupplement()
+        {
+            if (recentCatalogSupplement != null &&
+                (!HasLoadedCatalogSupplement || mapTools.ScannerAccount == null ||
+                    !string.Equals(recentCatalogSupplement.Path, mapTools.ScannerPath, StringComparison.OrdinalIgnoreCase)))
+                return recentCatalogSupplement;
+            return new CatalogSupplement(mapTools.ScannerPath, mapTools.ScannerAccount, mapTools.ScannerAccount != null, scannerProgress);
+        }
 
         private sealed class CatalogScanRun
         {
@@ -32,9 +113,10 @@ namespace StarbondMap
             internal readonly Dictionary<string, ScannedChipo> Records = new Dictionary<string, ScannedChipo>(StringComparer.Ordinal);
             internal int? FirstPassCount;
             internal string RetryProblem;
-            internal bool Archived;
+            internal readonly bool IsSupplement;
+            internal bool Archived, TailUnconfirmed;
 
-            internal CatalogScanRun(string path) { Path = path; }
+            internal CatalogScanRun(string path, bool isSupplement) { Path = path; IsSupplement = isSupplement; }
         }
 
         private sealed class AccountSession
@@ -50,10 +132,9 @@ namespace StarbondMap
                 Game = game; Client = client; Stop = stop; Scanning = scanning;
             }
 
-            internal void Click(Point point, int settle = TransitionWait, int hoverWait = 65)
+            internal async Task Click(Point point, int settle = TransitionWait, int hoverWait = 65)
             {
-                Stop.ThrowIfCancellationRequested();
-                Game.ClickAccountMenu(Client, point, hoverWait);
+                await RetryAccountInput(() => Game.ClickAccountMenu(Client, point, hoverWait), Stop);
                 ObserveAfter = AppClock.Now + settle;
             }
 
@@ -69,13 +150,43 @@ namespace StarbondMap
                 int remaining = Math.Abs(notches);
                 while (remaining > 0)
                 {
-                    Stop.ThrowIfCancellationRequested();
                     int group = Math.Min(GameWindow.CatalogWheelGroup, remaining);
-                    Game.ScrollAccountCatalog(Client, Math.Sign(notches) * group);
+                    await RetryAccountInput(() => Game.ScrollAccountCatalog(Client, Math.Sign(notches) * group), Stop);
                     remaining -= group;
                     if (remaining > 0) await Task.Delay(15, Stop);
                 }
                 ObserveAfter = AppClock.Now + 220;
+            }
+        }
+
+        internal sealed class ScanAccountEvidence
+        {
+            private string marker;
+            private int samples;
+            internal bool Conflicting { get; private set; }
+
+            internal bool Observe(string account)
+            {
+                if (!MapToolState.IsRewardAccount(account)) { samples = 0; return false; }
+                if (marker != null && marker != account) Conflicting = true;
+                marker = account;
+                return !Conflicting && ++samples >= 3;
+            }
+
+            internal static string Match(string before, string after)
+            {
+                return MapToolState.IsRewardAccount(before) && before == after ? before : null;
+            }
+        }
+
+        internal static async Task RetryAccountInput(Action input, CancellationToken stop)
+        {
+            for (int attempt = 0; ; attempt++)
+            {
+                stop.ThrowIfCancellationRequested();
+                try { input(); return; }
+                catch (AccountPointOccludedException) { if (attempt >= 3) throw; }
+                await Task.Delay(150, stop);
             }
         }
 
@@ -97,10 +208,12 @@ namespace StarbondMap
             informationPane.Margin = Padding.Empty;
             informationText.BackColor = Color.FromArgb(255, 253, 247);
             informationText.ForeColor = Theme.Ink;
-            var actions = Row(stopInformation, confirmInformation, viewTaskImage);
+            var actions = Row(stopInformation, supplementInformation, confirmInformation, viewTaskImage);
             actions.Dock = DockStyle.Top;
             actions.Name = "informationActions";
             stopInformation.Click += (s, e) => StopAccountAction();
+            supplementInformation.Click += (s, e) => RunAccountAction(true, supplement: true);
+            supplementInformation.AccessibleDescription = "重新读取当前图鉴或最近一次已保存扫描中的漏项";
             confirmInformation.Click += (s, e) => ConfirmLevels(mapTools.StarLevel, mapTools.HomeLevel, "可手动修正已读取的等级。");
             viewTaskImage.Click += (s, e) => ShowTaskImage();
             informationPane.Controls.Add(informationText);
@@ -113,19 +226,32 @@ namespace StarbondMap
             informationPane.Size = new Size(width, Math.Max(height, minimum));
         }
 
-        private async void RunAccountAction(bool scanning)
+        private async void RunAccountAction(bool scanning, bool supplement = false)
         {
             if (closing || AccountActionRunning || !mapToolsReady || (scanning && scannerReading)) return;
+            if (supplement && !CanSupplementCatalog) return;
             if (scanning && !RuntimeSetup.HasScanStorage())
             {
                 MessageBox.Show(this, RuntimeSetup.ScanStorageUnavailable, "无法保存扫描记录", MessageBoxButtons.OK, MessageBoxIcon.Information);
                 return;
             }
             if (!await EnsureRecognitionReady() || closing || AccountActionRunning || (scanning && scannerReading)) return;
+            if (supplement && !CanSupplementCatalog) return;
+            CatalogSupplement plan = supplement ? SelectCatalogSupplement() : null;
+            if (plan != null && plan.Account == null &&
+                MessageBox.Show(this, "这份档案已确认 " + plan.Previous.Count + " 种。请确认现在登录的是该轮扫描所用的账号。\r\n" +
+                    "补扫只读取缺失条目，合并结果会标为「账号待核对」。",
+                    "补扫最近图鉴", MessageBoxButtons.OKCancel, MessageBoxIcon.Information) != DialogResult.OK) return;
             SelectSection(Section.Information);
+            if (scanning) ResetLiveRewardFrames();
+            else InvalidateLiveRewards();
             var run = new CancellationTokenSource();
             accountRun = run;
-            if (scanning) scanStatus = "正在连接游戏并准备重新扫描图鉴…";
+            if (scanning)
+            {
+                catalogRunFailure = null;
+                scanStatus = supplement ? "正在连接游戏并准备补扫漏项…" : "正在连接游戏并准备重新扫描图鉴…";
+            }
             else informationStatus = "正在连接游戏并准备读取账号信息…";
             ResetFrames("正在读取游戏界面");
             UpdateAccountButtons();
@@ -137,20 +263,20 @@ namespace StarbondMap
                 GameWindow attached = game;
                 if (attached == null) throw new InvalidOperationException(gameStatus.Text);
                 var session = new AccountSession(attached, attached.ActivateForAccountAction(), run.Token, scanning);
-                if (scanning) activeScanner = new CatalogScanRun(mapTools.NewScannerPath());
+                if (scanning) activeScanner = new CatalogScanRun(mapTools.NewScannerPath(), supplement);
                 await Task.Delay(250, run.Token);
                 RequireAccountSession(session);
-                if (scanning) await RescanCatalog(session, activeScanner);
+                if (scanning) await RescanCatalog(session, activeScanner, plan);
                 else await UpdateGameInformation(session);
             }
             catch (OperationCanceledException)
             {
-                if (scanning) scanStatus = "已结束图鉴扫描。";
+                if (scanning) scanStatus = catalogRunFailure = "已结束图鉴扫描，继续显示上次有效进度。";
                 else informationStatus = "已结束读取。已识别的结果已保存。";
             }
             catch (Exception error)
             {
-                if (scanning) scanStatus = "图鉴扫描已中止。" + error.GetBaseException().Message;
+                if (scanning) scanStatus = catalogRunFailure = "图鉴扫描或保存失败，继续显示上次有效进度。" + error.GetBaseException().Message;
                 else informationStatus = "账号读取已中止。" + error.GetBaseException().Message;
             }
             finally
@@ -197,7 +323,7 @@ namespace StarbondMap
         }
 
         private async Task<T> WaitAccountScreen<T>(AccountSession session, Func<Bitmap, T> recognize, string waiting,
-            int timeout = PageWait)
+            int timeout = PageWait, Func<T, bool> accept = null)
         {
             if (session.Scanning) scanStatus = waiting;
             else informationStatus = waiting;
@@ -221,7 +347,7 @@ namespace StarbondMap
                             RequireAccountSession(session);
                             Tuple<T, Exception> result = await read;
                             if (result.Item2 != null) throw result.Item2;
-                            if ((object)result.Item1 != null) return result.Item1;
+                            if ((object)result.Item1 != null && (accept == null || accept(result.Item1))) return result.Item1;
                         }
                         else captures.Reset();
                     }
@@ -279,9 +405,9 @@ namespace StarbondMap
                 {
                     RequireRead(await WaitAccountScreen(session, image => ScreenText.CanCancelHomePrompt(image) ?
                         (bool?)true : null, "正在确认家园提示框的取消按钮…"), "请关闭家园提示后再试。");
-                    session.Click(new Point(952, 662));
+                    await session.Click(new Point(952, 662));
                 }
-                else session.Click(page == AccountPage.CatalogFilter ? new Point(1680, 254) : CloseGamePage);
+                else await session.Click(page == AccountPage.CatalogFilter ? new Point(1680, 254) : CloseGamePage);
                 page = RequireRead(await WaitAccountScreen(session, image =>
                 {
                     AccountPage? next = ScreenText.ReadAccountPage(image);
@@ -303,7 +429,7 @@ namespace StarbondMap
             bool? selected = await WaitAccountScreen(session, image =>
                 ScreenText.IsTasks(image) ? (bool?)ScreenText.IsStoryTab(image) : null, "正在确认任务页…");
             if (!selected.HasValue) return null;
-            if (!selected.Value) session.Click(new Point(657, 984));
+            if (!selected.Value) await session.Click(new Point(657, 984));
             MainStoryProgress previous = null;
             return await WaitAccountScreen(session, image =>
             {
@@ -350,7 +476,7 @@ namespace StarbondMap
                     "正在寻找游戏菜单中的任务入口…");
                 if (taskEntry.HasValue)
                 {
-                    session.Click(new Point(1283, 57));
+                    await session.Click(new Point(1283, 57));
                     story = await ReadStory(session);
                     SaveInformation(null, null, story);
                 }
@@ -381,10 +507,10 @@ namespace StarbondMap
             {
                 RequireRead(await WaitAccountScreen(session, image => ScreenText.HasHomeButton(image) ? (bool?)true : null,
                     "正在寻找家园入口…"), "未能确认家园入口。");
-                session.Click(new Point(775, 995));
+                await session.Click(new Point(775, 995));
                 RequireRead(await WaitAccountScreen(session, image => ScreenText.IsHomeEntry(image) ? (bool?)true : null,
                     "正在核对进入家园提示…"), "未能确认进入家园提示。");
-                session.Click(new Point(1258, 662));
+                await session.Click(new Point(1258, 662));
                 RequireRead(await WaitAccountScreen(session, image => ScreenText.IsOwnHome(image) ? (bool?)true : null,
                     "正在等待自己的家园加载…", HomeLoadWait), "未能确认已进入自己的家园。");
                 home = await WaitAccountScreen(session, ScreenText.ReadHomeLevel, "正在读取家园等级…");
@@ -398,7 +524,7 @@ namespace StarbondMap
                     "正在核对离开家园提示…", HomeLoadWait), "没有识别到离开家园确认或游戏地图。");
                 if (landing == AccountPage.HomeExit)
                 {
-                    session.Click(new Point(1258, 662));
+                    await session.Click(new Point(1258, 662));
                     RequireRead(await WaitAccountScreen(session, image => ScreenText.IsWorldHud(image) ?
                         (bool?)true : null, "正在返回进入家园前的地图…", HomeLoadWait), "未能确认已返回游戏地图。");
                 }
@@ -412,32 +538,78 @@ namespace StarbondMap
             informationStatus = missing.Count == 0 ? "账号信息已更新。" : "已保存识别结果。未读到" + string.Join("、", missing) + "。";
         }
 
-        private async Task<AccountPage> OpenCatalogForScan(AccountSession session)
+        private async Task<AccountPage> OpenCatalogForScan(AccountSession session, AccountPage page)
         {
-            AccountPage page = await InitialAccountPage(session);
             if (page != AccountPage.CatalogList && page != AccountPage.CatalogDetail && page != AccountPage.CatalogFilter)
             {
                 page = await CloseAccountPages(session, true);
                 if (page == AccountPage.Hud) await OpenAccountProfile(session);
                 RequireRead(await WaitAccountScreen(session, image => ScreenText.HasCatalogButton(image) ? (bool?)true : null,
                     "正在寻找「星临图志」入口…"), "未能确认星临图志入口。");
-                session.Click(new Point(1344, 995));
+                await session.Click(new Point(1344, 995));
                 page = RequireRead(await WaitAccountScreen(session, ScreenText.ReadCatalogPage, "正在打开星临图志…"),
                     "未能确认星临图志已打开。");
             }
             return await ResetCatalogFilters(session, page);
         }
 
-        private async Task RescanCatalog(AccountSession session, CatalogScanRun scan)
+        private async Task<string> ConfirmScanAccount(AccountSession session, ScanAccountEvidence evidence)
+        {
+            var read = await WaitAccountScreen(session, image => Tuple.Create(ScreenText.IsHud(image) ?
+                ScreenText.ReadHudRewardAccount(image) : null), "正在核对游戏画面上的账号标记…", 3000,
+                sample => evidence.Observe(sample.Item1) || evidence.Conflicting);
+            return read == null || evidence.Conflicting ? null : read.Item1;
+        }
+
+        private async Task RescanCatalog(AccountSession session, CatalogScanRun scan, CatalogSupplement supplement)
         {
             string stopped = null;
+            string accountBefore = null, accountAfter = null;
+            var beforeEvidence = new ScanAccountEvidence();
+            var afterEvidence = new ScanAccountEvidence();
             try
             {
                 if (chipoCatalog == null)
                     chipoCatalog = await Task.Run(() => WikiClient.LoadChipoCatalog(session.Stop), session.Stop);
-                AccountPage page = await OpenCatalogForScan(session);
-                await ScanCatalogRail(session, scan, page);
+                AccountPage start = await InitialAccountPage(session);
+                if (start != AccountPage.Hud)
+                {
+                    bool readPageAgain = false;
+                    try { start = await CloseAccountPages(session, false); }
+                    catch (InvalidOperationException)
+                    {
+                        RequireAccountSession(session);
+                        readPageAgain = true;
+                    }
+                    if (readPageAgain) start = await InitialAccountPage(session);
+                }
+                if (start == AccountPage.Hud)
+                {
+                    accountBefore = await ConfirmScanAccount(session, beforeEvidence);
+                }
+                if (accountBefore != null) ActivateRewardAccount(session.Game, accountBefore, AppClock.Now);
+                if (supplement != null && (beforeEvidence.Conflicting || (supplement.Account != null && accountBefore != supplement.Account)))
+                {
+                    if (accountBefore == null) InvalidateLiveRewards();
+                    throw new InvalidOperationException("无法确认与上次扫描属于同一账号，原档案仍可使用。");
+                }
+                AccountPage page = await OpenCatalogForScan(session, start);
+                if (supplement == null) await ScanCatalogRail(session, scan, page);
+                else
+                {
+                    var indexes = Enumerable.Range(0, chipoCatalog.Length).ToDictionary(i => chipoCatalog[i].Number, StringComparer.Ordinal);
+                    await EnterCatalogInformation(session, page, indexes);
+                    await RetryUnconfirmedCatalogCards(session, scan, indexes, PendingCatalogIndexes(chipoCatalog, supplement.Previous));
+                }
                 RequireAccountSession(session);
+                if ((scan.Records.Count != 0 || supplement != null) && (accountBefore != null || supplement != null))
+                {
+                    try { await CloseAccountPages(session, false); }
+                    catch (InvalidOperationException) { RequireAccountSession(session); }
+                    accountAfter = await ConfirmScanAccount(session, afterEvidence);
+                    if (accountAfter != null) ActivateRewardAccount(session.Game, accountAfter, AppClock.Now);
+                    else if (supplement != null) InvalidateLiveRewards();
+                }
             }
             catch (OperationCanceledException) { stopped = "已结束图鉴扫描。"; }
             catch (Exception error) { stopped = error.GetBaseException().Message; }
@@ -445,39 +617,97 @@ namespace StarbondMap
 
             if (scan.Records.Count == 0)
             {
-                scanStatus = "本轮未确认图鉴条目，继续显示上次记录。\r\n" + (stopped ?? scan.RetryProblem);
-                if (stopped == null && scan.FirstPassCount.HasValue) scanStatus += PendingCatalogStatus(scan);
+                scanStatus = (supplement == null ? "本轮未确认图鉴条目，继续显示上次记录。" :
+                    "本轮未能补确认漏项，继续显示上次记录。") + "\r\n" + (stopped ?? scan.RetryProblem);
+                if (supplement != null) scanStatus += PendingCatalogStatus(supplement.Previous);
+                else if (stopped == null && scan.FirstPassCount.HasValue) scanStatus += PendingCatalogStatus(scan.Records);
+                catalogRunFailure = scanStatus;
                 return;
             }
-            SaveCatalogArchive(scan);
-            string coverage = string.Format("本轮扫描 {0}/{1} 种 · 用时 {2:0.0} 秒",
-                scan.Records.Count, chipoCatalog.Length, (AppClock.Now - scan.Started) / 1000.0);
+
+            string verifiedAccount = ScanAccountEvidence.Match(accountBefore, accountAfter);
+            bool conflictingAccounts = beforeEvidence.Conflicting || afterEvidence.Conflicting ||
+                (accountBefore != null && accountAfter != null && verifiedAccount == null);
+            if (stopped == null && conflictingAccounts)
+                stopped = "扫描前后核对到不同账号，本轮只保存为独立档案。";
+            Dictionary<string, ScannedChipo> records = scan.Records;
+            if (stopped == null && !session.Stop.IsCancellationRequested && supplement != null)
+            {
+                records = MergeSupplementRecords(supplement.Account, verifiedAccount, supplement.Previous, scan.Records,
+                    confirmedStandalone: supplement.Account == null);
+                if (records == null)
+                {
+                    stopped = "补扫结束时未能确认是原账号，原档案仍可使用。";
+                    records = scan.Records;
+                }
+            }
+            bool interrupted = stopped != null || session.Stop.IsCancellationRequested;
+            bool resumableArchive = !conflictingAccounts && (supplement == null || !interrupted);
+            try { SaveCatalogArchive(scan, records, resumableArchive); }
+            catch (Exception error)
+            {
+                scanStatus = catalogRunFailure = "本轮图鉴档案保存失败，继续显示上次有效进度。" + error.GetBaseException().Message;
+                return;
+            }
+            if (supplement != null && !supplement.VerifiedBase) verifiedAccount = null;
+            if (resumableArchive) catalogArchiveRevision++;
+            double elapsed = (AppClock.Now - scan.Started) / 1000.0;
+            string coverage = supplement == null ?
+                string.Format("本轮扫描 {0}/{1} 种 · 用时 {2:0.0} 秒", scan.Records.Count, chipoCatalog.Length, elapsed) :
+                string.Format("本轮补扫确认 {0} 种 · 用时 {1:0.0} 秒", scan.Records.Count, elapsed);
             string recovered = scan.FirstPassCount.HasValue ?
                 "补读确认 " + (scan.Records.Count - scan.FirstPassCount.Value) + " 种。" : "";
-            if (stopped != null || session.Stop.IsCancellationRequested)
+            if (interrupted)
             {
+                if (resumableArchive && records.Count < chipoCatalog.Length)
+                    recentCatalogSupplement = new CatalogSupplement(scan.Path, accountBefore, false, records);
                 scanStatus = coverage + "，已单独保存。继续显示上次有效图鉴。" + recovered + "\r\n" + stopped;
+                if (recentCatalogSupplement != null) scanStatus += "\r\n可用「补扫漏项」继续读取未确认条目。";
+                catalogRunFailure = (stopped ?? "图鉴扫描已结束。") + "继续显示上次有效进度。";
                 return;
             }
-            mapTools.SetScannerPath(scan.Path);
+            try { mapTools.ApplyCatalogScan(scan.Path, verifiedAccount, chipoCatalog, scan.Records, session.Stop); }
+            catch (OperationCanceledException)
+            {
+                scanStatus = catalogRunFailure = "已结束图鉴扫描。本轮已单独存档，继续显示上次有效进度。";
+                return;
+            }
+            catch (Exception error)
+            {
+                scanStatus = catalogRunFailure = "本轮档案已保存，但应用图鉴进度失败，继续显示上次有效进度。" + error.GetBaseException().Message;
+                return;
+            }
+            if (verifiedAccount == null && accountAfter == null) InvalidateLiveRewards();
+            recentCatalogSupplement = records.Count < chipoCatalog.Length ?
+                new CatalogSupplement(scan.Path, verifiedAccount ?? accountBefore, verifiedAccount != null, records) : null;
+            ClearCorrectedRewardFailure(verifiedAccount, scan.Records);
             scannerPath = scannerLoadedPath = scan.Path;
-            scannerProgress = scan.Records;
+            scannerProgress = records;
             scannerProblem = null;
-            scanStatus = coverage + "，已更新图鉴。" + recovered;
+            standaloneScanRewardAccount = IsStandaloneCatalogRun ? rewardAccount : null;
+            standaloneRewardOwnership.Clear();
+            catalogRunFailure = null;
+            scanStatus = supplement == null ? coverage + (verifiedAccount == null ? "，账号未核实，本轮读数独立显示。" :
+                "，已按本轮确认的物种更新账号图鉴。") + recovered :
+                string.Format("本轮补扫确认 {0} 种 · 图鉴共 {1}/{2} 种 · 用时 {3:0.0} 秒，已更新对应物种。",
+                    scan.Records.Count, records.Count, chipoCatalog.Length, elapsed);
+            if (supplement != null && verifiedAccount == null) scanStatus += "\r\n账号待核对，合并结果独立显示。";
+            if (scan.TailUnconfirmed) scanStatus += "\r\n末卡编号未确认，已采用本轮确认的条目。";
             if (scan.RetryProblem != null) scanStatus += "\r\n" + scan.RetryProblem;
-            scanStatus += PendingCatalogStatus(scan);
+            scanStatus += PendingCatalogStatus(records);
         }
 
-        private string PendingCatalogStatus(CatalogScanRun scan)
+        private string PendingCatalogStatus(IDictionary<string, ScannedChipo> records)
         {
-            string[] pending = chipoCatalog.Where(species => !scan.Records.ContainsKey(species.Id)).Select(species => species.Label).ToArray();
+            string[] pending = chipoCatalog.Where(species => !records.ContainsKey(species.Id)).Select(species => species.Label).ToArray();
             return pending.Length == 0 ? "" : "\r\n仍有 " + pending.Length + " 种待确认。\r\n" + string.Join("、", pending);
         }
 
-        private void SaveCatalogArchive(CatalogScanRun scan)
+        private void SaveCatalogArchive(CatalogScanRun scan, IDictionary<string, ScannedChipo> records, bool resumable)
         {
             if (scan.Archived || scan.Records.Count == 0) return;
-            ScannerProgress.WriteNew(scan.Path, chipoCatalog, scan.Records);
+            string path = resumable ? scan.Path : Path.Combine(Path.GetDirectoryName(scan.Path), "独立记录-" + Path.GetFileName(scan.Path));
+            ScannerProgress.WriteNew(path, chipoCatalog, records);
             scan.Archived = true;
         }
 
@@ -501,10 +731,21 @@ namespace StarbondMap
                 RequireAccountSession(session);
                 await ReadVisibleCatalogCards(session, scan, cards, indexes, attempted);
                 int end = cards[cards.Length - 1].Index;
-                if (end == chipoCatalog.Length - 1) break;
+                if (end == chipoCatalog.Length - 1)
+                {
+                    scan.TailUnconfirmed = !cards[cards.Length - 1].NumberSignature.HasValue &&
+                        !scan.Records.ContainsKey(chipoCatalog[end].Id);
+                    break;
+                }
                 stalled = end > furthest ? 0 : stalled + 1;
                 furthest = Math.Max(furthest, end);
-                if (stalled >= 3) throw new InvalidOperationException("卡带连续滚动后没有出现新编号，未确认扫描到末尾。");
+                if (stalled >= 3)
+                {
+                    if (!CanRetryCatalogTail(chipoCatalog, end, scan.Records))
+                        throw new InvalidOperationException("卡带连续滚动后没有出现新编号，未确认扫描到末尾。");
+                    scan.TailUnconfirmed = true;
+                    break;
+                }
                 cards = await ScrollAndReadCatalogRail(session, indexes, wheelBatch,
                     "正在批量滚动图鉴，已确认 " + scan.Records.Count + " 种…");
                 for (int retries = 0; cards[0].Index > furthest + 1 && retries < 4; retries++)
@@ -517,23 +758,32 @@ namespace StarbondMap
                     throw new InvalidOperationException("卡带滚过了未检查的编号，未能重新对齐。");
             }
             if (scan.Records.Count < chipoCatalog.Length)
-                await RetryUnconfirmedCatalogCards(session, scan, indexes);
+            {
+                scan.FirstPassCount = scan.Records.Count;
+                await RetryUnconfirmedCatalogCards(session, scan, indexes, PendingCatalogIndexes(chipoCatalog, scan.Records));
+            }
+            if (scan.TailUnconfirmed && scan.Records.ContainsKey(chipoCatalog[chipoCatalog.Length - 1].Id))
+                scan.TailUnconfirmed = false;
             RequireRead(await WaitAccountScreen(session, image => ScreenText.IsCatalogInformation(image) ? (bool?)true : null,
                 "正在核对图鉴扫描结果…", 1000), "图鉴信息页已关闭，扫描已停止。");
         }
 
-        private async Task RetryUnconfirmedCatalogCards(AccountSession session, CatalogScanRun scan,
-            IDictionary<string, int> indexes)
+        internal static bool CanRetryCatalogTail(ChipoSpecies[] catalog, int lastVisible,
+            IDictionary<string, ScannedChipo> confirmed)
         {
-            scan.FirstPassCount = scan.Records.Count;
-            int[] pending = Enumerable.Range(0, chipoCatalog.Length).Reverse()
-                .Where(index => !scan.Records.ContainsKey(chipoCatalog[index].Id)).ToArray();
+            return catalog.Length >= 2 && lastVisible == catalog.Length - 2 &&
+                confirmed.ContainsKey(catalog[lastVisible].Id);
+        }
+
+        private async Task RetryUnconfirmedCatalogCards(AccountSession session, CatalogScanRun scan,
+            IDictionary<string, int> indexes, int[] pending)
+        {
             var attempted = new HashSet<string>(StringComparer.Ordinal);
             CatalogRailCard[] cards = null;
             foreach (int index in pending)
             {
                 string status = "正在回找待确认条目 " + chipoCatalog[index].Label + "…";
-                int lastScroll = 0, stationary = 0;
+                int lastScroll = 0, stationary = 0, readAttempts = 0;
                 for (int step = 0; ; step++)
                 {
                     RequireAccountSession(session);
@@ -548,10 +798,17 @@ namespace StarbondMap
                     if (target != null)
                     {
                         CatalogRailCard[] relocated = await ReadVisibleCatalogCards(session, scan, new[] { target }, indexes, attempted, true);
-                        if (attempted.Contains(target.Species.Id) || scan.Records.ContainsKey(target.Species.Id))
+                        bool clicked = attempted.Remove(target.Species.Id);
+                        if (scan.Records.ContainsKey(target.Species.Id))
                         {
-                            if (attempted.Contains(target.Species.Id)) cards = null;
+                            if (clicked) cards = null;
                             break;
+                        }
+                        if (clicked)
+                        {
+                            cards = null;
+                            if (++readAttempts >= 2 || step >= 8) break;
+                            continue;
                         }
                         if (relocated == null)
                         {
@@ -580,6 +837,20 @@ namespace StarbondMap
             }
         }
 
+        internal static int[] PendingCatalogIndexes(ChipoSpecies[] catalog, IDictionary<string, ScannedChipo> recorded)
+        {
+            return Enumerable.Range(0, catalog.Length).Reverse().Where(index => !recorded.ContainsKey(catalog[index].Id)).ToArray();
+        }
+
+        internal static Dictionary<string, ScannedChipo> MergeSupplementRecords(string expected, string confirmed,
+            IDictionary<string, ScannedChipo> previous, IDictionary<string, ScannedChipo> added, bool confirmedStandalone = false)
+        {
+            if (expected == null ? !confirmedStandalone : !MapToolState.IsRewardAccount(expected) || confirmed != expected) return null;
+            var result = new Dictionary<string, ScannedChipo>(previous, StringComparer.Ordinal);
+            foreach (var row in added) result.Add(row.Key, row.Value);
+            return result;
+        }
+
         internal static int CatalogRetryScrollNotches(int first, int last, int target, int previousScroll)
         {
             // 实机的 30 格滚轮约对应七张卡。根据每次识别到的位置修正，并在跨过目标时缩短步长。
@@ -600,12 +871,12 @@ namespace StarbondMap
                     "正在寻找可以展开详情的奇波…");
                 CatalogCardFrame card = list == null ? null : list.Cards.FirstOrDefault(item => item.Undiscovered == false);
                 if (card == null) throw new InvalidOperationException("当前图鉴列表没有识别到可展开详情的已发现奇波。");
-                session.Click(card.ClickPoint);
+                await session.Click(card.ClickPoint);
             }
             bool information = RequireRead(await WaitAccountScreen(session, image =>
                 ScreenText.ReadCatalogPage(image) == AccountPage.CatalogDetail ? (bool?)ScreenText.IsCatalogInformation(image) : null,
                 "正在确认游戏图鉴的信息页…"), "没有识别到奇波详情页。");
-            if (!information) session.Click(new Point(825, 53));
+            if (!information) await session.Click(new Point(825, 53));
         }
 
         private async Task<CatalogRailCard[]> WaitCatalogRail(AccountSession session, IDictionary<string, int> indexes,
@@ -668,7 +939,7 @@ namespace StarbondMap
                     if (target == null) continue;
                 }
                 attempted.Add(card.Species.Id);
-                session.Click(target.ClickPoint, retrying ? 230 : 80, retrying ? 65 : 40);
+                await session.Click(target.ClickPoint, retrying ? 230 : 80, retrying ? 65 : 40);
                 ScannedChipo first = await WaitAccountScreen(session, image => ScreenText.ReadCatalogReward(image, card.Species, retrying), status, 2000);
                 if (first == null) continue;
                 CatalogRailCard next = retrying ? null : cards.Skip(index + 1).FirstOrDefault(candidate =>
@@ -703,14 +974,14 @@ namespace StarbondMap
         private async Task<AccountPage> ResetCatalogFilters(AccountSession session, AccountPage page)
         {
             if (page != AccountPage.CatalogFilter)
-                session.Click(page == AccountPage.CatalogList ? new Point(155, 993) : new Point(256, 958));
+                await session.Click(page == AccountPage.CatalogList ? new Point(155, 993) : new Point(256, 958));
             RequireRead(await WaitAccountScreen(session, image => ScreenText.IsCatalogFilterPanel(image) ? (bool?)true : null,
                 "正在核对图鉴筛选…"),
                 "未能确认图鉴的筛选设置。");
-            session.Click(new Point(1152, 874));
+            await session.Click(new Point(1152, 874));
             RequireRead(await WaitAccountScreen(session, image => ScreenText.ReadCatalogFilter(image) == false ?
                 (bool?)true : null, "正在清除图鉴筛选…"), "未能确认图鉴筛选已清除。");
-            session.Click(new Point(1450, 874));
+            await session.Click(new Point(1450, 874));
             return RequireRead(await WaitAccountScreen(session, ScreenText.ReadCatalogPage, "正在确认未筛选的图鉴…"),
                 "未能确认图鉴已返回卡片页面。");
         }
@@ -720,7 +991,7 @@ namespace StarbondMap
             if (accountRun != null) accountRun.Cancel();
             if (closing && activeScanner != null)
             {
-                try { SaveCatalogArchive(activeScanner); }
+                try { SaveCatalogArchive(activeScanner, activeScanner.Records, !activeScanner.IsSupplement); }
                 catch (Exception error) { Trace.TraceWarning("无法保存本轮图鉴扫描。{0}", error.Message); }
             }
         }
@@ -728,7 +999,8 @@ namespace StarbondMap
         private void UpdateAccountButtons()
         {
             readInformation.Enabled = mapToolsReady && !AccountActionRunning;
-            rescanCatalog.Enabled = mapToolsReady && !AccountActionRunning && !scannerReading;
+            rescanCatalog.Enabled = chipoRescan.Enabled = mapToolsReady && !AccountActionRunning && !scannerReading;
+            supplementInformation.Enabled = chipoSupplement.Enabled = CanSupplementCatalog;
         }
 
         private void ShowInformation()

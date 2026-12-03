@@ -9,6 +9,11 @@ using System.Windows.Forms;
 
 namespace StarbondMap
 {
+    internal sealed class AccountPointOccludedException : InvalidOperationException
+    {
+        internal AccountPointOccludedException() : base("游戏按钮被其他窗口遮挡，请重新开始。") { }
+    }
+
     internal static class AppClock
     {
         private static readonly Stopwatch Timer = Stopwatch.StartNew();
@@ -29,7 +34,10 @@ namespace StarbondMap
         {
             internal readonly WindowIdentity Target;
             internal readonly long Deadline;
+            private volatile bool cancelled;
             internal Request(WindowIdentity target, long deadline) { Target = target; Deadline = deadline; }
+            internal bool CanSample { get { return !cancelled && AppClock.Now <= Deadline; } }
+            internal void Cancel() { cancelled = true; }
         }
 
         private readonly List<Request> outstanding = new List<Request>();
@@ -38,7 +46,11 @@ namespace StarbondMap
         internal bool Busy { get { return active != null; } }
         internal bool HasOutstanding(WindowIdentity target) { return outstanding.Exists(request => request.Target.Equals(target)); }
         internal bool Overdue(long now) { return active != null && now > active.Deadline; }
-        internal void Reset() { active = null; }
+        internal void Reset()
+        {
+            if (active != null) active.Cancel();
+            active = null;
+        }
 
         internal Request Start(WindowIdentity target, long deadline)
         {
@@ -137,6 +149,15 @@ namespace StarbondMap
         private Rectangle original;
         private Rectangle? originalNormal, dockedNormal;
         private bool originalTopmost, setTopmost;
+        private readonly object minimapCaptureLock = new object();
+        private struct MinimapCropState
+        {
+            internal Size ClientSize;
+            internal RectangleF? Candidate, Registered;
+            internal int Geometry;
+        }
+        private MinimapCropState minimapCrop;
+        internal int MinimapGeometry { get { return minimapCrop.Geometry; } }
         internal Rectangle DockedBounds { get; private set; }
         internal Rectangle WorkArea { get { return Screen.FromHandle(handle).WorkingArea; } }
         internal WindowIdentity Identity { get { return new WindowIdentity(handle, processId); } }
@@ -147,13 +168,13 @@ namespace StarbondMap
             processId = pid;
         }
 
-        internal static bool TryLayout(Rectangle client, Size frame, out Rectangle place, out string reason)
+        internal static bool TryLayout(Rectangle client, Size frame, out Rectangle place, out string reason, int toolsHeight = ToolsHeight)
         {
             place = Rectangle.Empty;
             reason = null;
             int units = Math.Min(ExpectedClient.Width / 16, Math.Min(
                 (client.Width - MinimumSideWidth - frame.Width) / 16,
-                (client.Height - ToolsHeight - frame.Height) / 9));
+                (client.Height - toolsHeight - frame.Height) / 9));
             if (units < MinimumSixteenPixelUnits)
             {
                 reason = string.Format("请扩大辅助窗口以停靠游戏，当前可用空间 {0}×{1}。", client.Width, client.Height);
@@ -164,10 +185,13 @@ namespace StarbondMap
             return true;
         }
 
+        internal static bool AllowDiscovery = true;
+
         internal static GameWindow Find(out string message)
         {
-            var candidates = new List<GameWindow>();
             message = "找不到 AzurPromilia 可见窗口。先打开游戏并进入 16:9 窗口模式。";
+            if (!AllowDiscovery) return null;
+            var candidates = new List<GameWindow>();
             foreach (Process process in Process.GetProcessesByName("AzurPromilia"))
                 using (process)
                 {
@@ -188,13 +212,19 @@ namespace StarbondMap
             return candidates[0];
         }
 
-        internal string Dock(Rectangle appClient)
+        internal string Dock(Rectangle appClient, int toolsHeight = ToolsHeight)
         {
             Rectangle outer, client, target;
             string reason;
             Rectangle available = Rectangle.Intersect(appClient, WorkArea);
-            if (!TryRead(out outer, out client, out reason) ||
-                !TryLayout(available, new Size(outer.Width - client.Width, outer.Height - client.Height), out target, out reason))
+            if (!TryRead(out outer, out client, out reason))
+            {
+                Restore();
+                return reason;
+            }
+            var frame = new Size(outer.Width - client.Width, outer.Height - client.Height);
+            if (!TryLayout(available, frame, out target, out reason, toolsHeight) &&
+                (toolsHeight == ToolsHeight || !TryLayout(available, frame, out target, out reason)))
             {
                 Restore();
                 return reason;
@@ -257,7 +287,8 @@ namespace StarbondMap
             return Native.ShowWindowAsync(window, minimized ? MinimizeWithoutActivation : RestoreWithoutActivation);
         }
 
-        internal bool IsForeground { get { return Native.GetForegroundWindow() == handle && OwnsWindow(); } }
+        internal static bool IsForegroundWindow(IntPtr window) { return Native.GetForegroundWindow() == window; }
+        internal bool IsForeground { get { return IsForegroundWindow(handle) && OwnsWindow(); } }
 
         internal Rectangle ActivateForAccountAction()
         {
@@ -359,7 +390,7 @@ namespace StarbondMap
         {
             RequireAccountWindow(expectedClient);
             if (!OwnsPoint(new Native.Position { X = screen.X, Y = screen.Y }))
-                throw new InvalidOperationException("游戏按钮被其他窗口遮挡，请重新开始。");
+                throw new AccountPointOccludedException();
             Native.Rect clip;
             if (!Native.GetClipCursor(out clip) || !clip.Bounds.Contains(screen))
                 throw new InvalidOperationException("游戏当前限制了鼠标的移动范围，请返回图鉴后重新开始。");
@@ -528,15 +559,242 @@ namespace StarbondMap
             return Native.SetWindowPos(handle, IntPtr.Zero, bounds.X, bounds.Y, bounds.Width, bounds.Height, 0x0004 | 0x0010 | 0x0200);
         }
 
-        internal MiniFrame Capture()
+        internal MiniFrame Capture(CaptureQueue.Request request, out Action acceptCrop)
         {
             Rectangle client;
+            using (Bitmap visible = CaptureVisibleMinimap(out client))
+            {
+                if (visible != null)
+                {
+                    bool ringFound;
+                    int geometry;
+                    RectangleF crop = PrepareMinimapCrop(visible, client, false, out geometry, out acceptCrop, out ringFound, request);
+                    if (ringFound)
+                    {
+                        var frame = new MiniFrame(ReadCrop(visible, crop), AppClock.Now, false, geometry);
+                        if (frame.Usable) return frame;
+                    }
+                }
+            }
             using (Bitmap full = CaptureWindow(out client))
             {
-                var crop = RectangleF.FromLTRB(client.X + client.Width * 54f / 1920, client.Y + client.Height * 31f / 1080,
-                    client.X + client.Width * 240f / 1920, client.Y + client.Height * 217f / 1080);
-                return new MiniFrame(ReadCrop(full, crop), AppClock.Now, IsLoadingScreen(full, client));
+                bool loading = IsLoadingScreen(full, client);
+                int geometry;
+                RectangleF crop = PrepareMinimapCrop(full, client, loading, out geometry, out acceptCrop, request);
+                return new MiniFrame(ReadCrop(full, crop), AppClock.Now, loading, geometry);
             }
+        }
+
+        private Bitmap CaptureVisibleMinimap(out Rectangle client)
+        {
+            client = Rectangle.Empty;
+            Rectangle outer, onScreen;
+            string reason;
+            if (!IsForeground || !TryRead(out outer, out onScreen, out reason)) return null;
+            var bounds = new Rectangle(onScreen.Location, new Size((int)Math.Ceiling(.22 * onScreen.Width),
+                (int)Math.Ceiling(.35 * onScreen.Height)));
+            if (!Screen.FromRectangle(bounds).Bounds.Contains(bounds) || !OwnsMinimapScreenBounds(bounds)) return null;
+            var image = new Bitmap(bounds.Width, bounds.Height, PixelFormat.Format24bppRgb);
+            bool captured = false;
+            try
+            {
+                using (Graphics graphics = Graphics.FromImage(image))
+                    graphics.CopyFromScreen(bounds.Location, Point.Empty, bounds.Size);
+                Rectangle checkedOuter, checkedClient;
+                captured = IsForeground && TryRead(out checkedOuter, out checkedClient, out reason) &&
+                    checkedClient == onScreen && OwnsMinimapScreenBounds(bounds);
+                if (!captured) return null;
+                client = new Rectangle(Point.Empty, onScreen.Size);
+                return image;
+            }
+            catch (System.ComponentModel.Win32Exception) { return null; }
+            finally { if (!captured) image.Dispose(); }
+        }
+
+        private bool OwnsMinimapScreenBounds(Rectangle bounds)
+        {
+            return OwnsPoint(new Native.Position { X = bounds.Left, Y = bounds.Top }) &&
+                OwnsPoint(new Native.Position { X = bounds.Right - 1, Y = bounds.Top }) &&
+                OwnsPoint(new Native.Position { X = bounds.Left, Y = bounds.Bottom - 1 }) &&
+                OwnsPoint(new Native.Position { X = bounds.Right - 1, Y = bounds.Bottom - 1 }) &&
+                OwnsPoint(new Native.Position { X = bounds.Left + bounds.Width / 2, Y = bounds.Top + bounds.Height / 2 });
+        }
+
+        private const int MinimapProbeSize = 224;
+        private const float MinimapRadius = MiniFrame.Size / 2f;
+        private static readonly PointF[] RingDirections = CreateRingDirections();
+
+        internal RectangleF PrepareMinimapCrop(Bitmap full, Rectangle client, bool loading, out int geometry,
+            out Action accept, CaptureQueue.Request request = null)
+        {
+            bool ringFound;
+            return PrepareMinimapCrop(full, client, loading, out geometry, out accept, out ringFound, request);
+        }
+
+        private RectangleF PrepareMinimapCrop(Bitmap full, Rectangle client, bool loading, out int geometry,
+            out Action accept, out bool ringFound, CaptureQueue.Request request)
+        {
+            MinimapCropState proposal;
+            lock (minimapCaptureLock) proposal = minimapCrop;
+            ringFound = false;
+            RectangleF crop = request == null || request.CanSample
+                ? MeasureMinimapCrop(full, client, loading, ref proposal, out ringFound) : MinimapCrop(full, client, false);
+            geometry = proposal.Geometry;
+            // 只在队列接纳完整画面后提交测量，超时结果不得影响后续截图。
+            accept = () => { lock (minimapCaptureLock) minimapCrop = proposal; };
+            return crop;
+        }
+
+        private static RectangleF MeasureMinimapCrop(Bitmap full, Rectangle client, bool loading, ref MinimapCropState state,
+            out bool ringFound)
+        {
+            RectangleF prior = MinimapCrop(full, client, false);
+            bool reset = loading || client.Size != state.ClientSize;
+            if (reset)
+            {
+                state.ClientSize = client.Size;
+                if (state.Registered.HasValue) state.Geometry++;
+                state.Registered = state.Candidate = null;
+            }
+            ringFound = false;
+            if (loading) return prior;
+            if (state.Registered.HasValue)
+            {
+                RectangleF registered = state.Registered.Value;
+                registered.Offset(client.X, client.Y);
+                RefineMinimapCircle(full, client, registered, out ringFound, checkOnly: true);
+                if (ringFound)
+                {
+                    state.Candidate = null;
+                    return registered;
+                }
+            }
+            RectangleF measured = MinimapCrop(full, client, true, out ringFound);
+            RectangleF relative = measured;
+            relative.Offset(-client.X, -client.Y);
+            bool changed = ringFound && (state.Registered.HasValue
+                ? !SimilarMinimapCrops(relative, state.Registered.Value, prior)
+                : measured != prior);
+            if (changed && state.Candidate.HasValue && SimilarMinimapCrops(relative, state.Candidate.Value, prior))
+            {
+                state.Registered = measured == prior ? (RectangleF?)null : relative;
+                state.Candidate = null;
+                state.Geometry++;
+            }
+            else state.Candidate = changed ? relative : (RectangleF?)null;
+            if (!state.Registered.HasValue) return prior;
+            RectangleF crop = state.Registered.Value;
+            crop.Offset(client.X, client.Y);
+            return crop;
+        }
+
+        private static bool SimilarMinimapCrops(RectangleF first, RectangleF second, RectangleF prior)
+        {
+            float toleranceX = 2.05f * prior.Width / MiniFrame.Size, toleranceY = 2.05f * prior.Height / MiniFrame.Size;
+            return Math.Abs(first.Left + first.Width / 2 - second.Left - second.Width / 2) <= toleranceX &&
+                Math.Abs(first.Top + first.Height / 2 - second.Top - second.Height / 2) <= toleranceY &&
+                Math.Abs(first.Width - second.Width) <= 2 * toleranceX;
+        }
+
+        internal static RectangleF MinimapCrop(Bitmap full, Rectangle client, bool refine)
+        {
+            bool ringFound;
+            return MinimapCrop(full, client, refine, out ringFound);
+        }
+
+        private static RectangleF MinimapCrop(Bitmap full, Rectangle client, bool refine, out bool ringFound)
+        {
+            ringFound = false;
+            var prior = RectangleF.FromLTRB(client.X + client.Width * 54f / 1920, client.Y + client.Height * 31f / 1080,
+                client.X + client.Width * 240f / 1920, client.Y + client.Height * 217f / 1080);
+            if (!refine || Math.Abs(prior.Width / prior.Height - 1) > .05) return prior;
+            RectangleF measured = RefineMinimapCircle(full, client, prior, out ringFound);
+            if (ringFound) return measured;
+
+            // 当前游戏也有圆心更靠右下、相对更大的 HUD 布局。只有亮环通过校验时才使用。
+            float radius = .107f * client.Height;
+            var largerHud = new RectangleF(client.X + .170f * client.Height - radius,
+                client.Y + .152f * client.Height - radius, 2 * radius, 2 * radius);
+            measured = RefineMinimapCircle(full, client, largerHud, out ringFound);
+            return ringFound ? measured : prior;
+        }
+
+        private static RectangleF RefineMinimapCircle(Bitmap full, Rectangle client, RectangleF prior, out bool ringFound,
+            bool checkOnly = false)
+        {
+            ringFound = false;
+            float scaleX = prior.Width / MiniFrame.Size, scaleY = prior.Height / MiniFrame.Size;
+            float centerX = prior.Left + prior.Width / 2, centerY = prior.Top + prior.Height / 2;
+            var probe = new RectangleF(centerX - MinimapProbeSize * scaleX / 2, centerY - MinimapProbeSize * scaleY / 2,
+                MinimapProbeSize * scaleX, MinimapProbeSize * scaleY);
+            if (!((RectangleF)client).Contains(probe) || !((RectangleF)new Rectangle(Point.Empty, full.Size)).Contains(probe)) return prior;
+            byte[] gray = Pixels.Gray(ReadCrop(full, probe, MinimapProbeSize, InterpolationMode.Bilinear));
+
+            // 只搜索先验附近的亮环，避免将场景中的圆形物体当作小地图。
+            int bestX = 0, bestY = 0, bestRadius = 0;
+            double centeredScore = RingScore(gray, 0, 0, 0);
+            if (checkOnly)
+            {
+                ulong ignore;
+                ringFound = centeredScore >= 8 && MiniFrame.HasTerrain(gray, MinimapProbeSize, out ignore);
+                return prior;
+            }
+            double best = Math.Max(6, centeredScore + 1.5);
+            for (int dy = -6; dy <= 6; dy += 2)
+                for (int dx = -6; dx <= 6; dx += 2)
+                    for (int dr = -4; dr <= 4; dr += 2)
+                    {
+                        double score = RingScore(gray, dx, dy, dr) - .12 * (Math.Abs(dx) + Math.Abs(dy) + Math.Abs(dr));
+                        if (score <= best) continue;
+                        best = score;
+                        bestX = dx; bestY = dy; bestRadius = dr;
+                    }
+            bool adjusted = bestX != 0 || bestY != 0 || bestRadius != 0;
+            if (!adjusted && centeredScore < 6) return prior;
+            ulong unusedHash;
+            if (!MiniFrame.HasTerrain(gray, MinimapProbeSize, out unusedHash)) return prior;
+            ringFound = true;
+            if (!adjusted) return prior;
+            float radius = MinimapRadius + bestRadius;
+            return new RectangleF(centerX + (bestX - radius) * scaleX, centerY + (bestY - radius) * scaleY,
+                2 * radius * scaleX, 2 * radius * scaleY);
+        }
+
+        private static PointF[] CreateRingDirections()
+        {
+            var directions = new PointF[64];
+            for (int i = 0; i < directions.Length; i++)
+            {
+                double angle = (i + .5) * 2 * Math.PI / directions.Length;
+                directions[i] = new PointF((float)Math.Cos(angle), (float)Math.Sin(angle));
+            }
+            return directions;
+        }
+
+        private static double RingScore(byte[] gray, int dx, int dy, int dr)
+        {
+            const float center = (MinimapProbeSize - 1) / 2f;
+            float x = center + dx, y = center + dy, radius = MinimapRadius + dr;
+            int covered = 0, quadrant = 0, strength = 0;
+            for (int i = 0; i < RingDirections.Length; i++)
+            {
+                PointF ray = RingDirections[i];
+                int peak = Math.Max(RingPixel(gray, x, y, ray, radius - 1), RingPixel(gray, x, y, ray, radius));
+                int contrast = 2 * peak - RingPixel(gray, x, y, ray, radius - 4) - RingPixel(gray, x, y, ray, radius + 3);
+                strength += Math.Max(-16, Math.Min(36, contrast));
+                if (contrast >= 8) quadrant++;
+                if (i % 16 != 15) continue;
+                if (quadrant >= 8) covered++;
+                quadrant = 0;
+            }
+            return covered >= 3 ? strength / (2.0 * RingDirections.Length) : 0;
+        }
+
+        private static int RingPixel(byte[] gray, float x, float y, PointF direction, float radius)
+        {
+            int column = (int)(x + direction.X * radius + .5f);
+            int row = (int)(y + direction.Y * radius + .5f);
+            return gray[row * MinimapProbeSize + column];
         }
 
         internal static bool IsLoadingScreen(Bitmap image, Rectangle client)
@@ -570,6 +828,27 @@ namespace StarbondMap
             int low = Math.Min(color.R, Math.Min(color.G, color.B));
             int high = Math.Max(color.R, Math.Max(color.G, color.B));
             return low >= 200 && high - low <= 30 ? low : 0;
+        }
+
+        internal Bitmap CaptureVisibleClientForReward()
+        {
+            Rectangle outer, client;
+            string reason;
+            if (!IsForeground || !TryRead(out outer, out client, out reason) ||
+                !Screen.FromRectangle(client).Bounds.Contains(client) || !OwnsMinimapScreenBounds(client)) return null;
+            var image = new Bitmap(client.Width, client.Height, PixelFormat.Format24bppRgb);
+            bool captured = false;
+            try
+            {
+                using (Graphics graphics = Graphics.FromImage(image))
+                    graphics.CopyFromScreen(client.Location, Point.Empty, client.Size);
+                Rectangle checkedClient;
+                captured = IsForeground && TryRead(out outer, out checkedClient, out reason) &&
+                    checkedClient == client && OwnsMinimapScreenBounds(client);
+                return captured ? image : null;
+            }
+            catch (System.ComponentModel.Win32Exception) { return null; }
+            finally { if (!captured) image.Dispose(); }
         }
 
         internal Bitmap CaptureClient()
@@ -629,11 +908,16 @@ namespace StarbondMap
 
         internal static byte[] ReadCrop(Bitmap full, RectangleF crop)
         {
-            using (var bitmap = new Bitmap(MiniFrame.Size, MiniFrame.Size, PixelFormat.Format24bppRgb))
+            return ReadCrop(full, crop, MiniFrame.Size, InterpolationMode.NearestNeighbor);
+        }
+
+        private static byte[] ReadCrop(Bitmap full, RectangleF crop, int size, InterpolationMode interpolation)
+        {
+            using (var bitmap = new Bitmap(size, size, PixelFormat.Format24bppRgb))
             {
                 using (Graphics target = Graphics.FromImage(bitmap))
                 {
-                    target.InterpolationMode = InterpolationMode.NearestNeighbor;
+                    target.InterpolationMode = interpolation;
                     target.PixelOffsetMode = PixelOffsetMode.Half;
                     target.DrawImage(full, new Rectangle(0, 0, bitmap.Width, bitmap.Height), crop, GraphicsUnit.Pixel);
                 }

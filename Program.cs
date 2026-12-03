@@ -81,6 +81,7 @@ namespace StarbondMap
             {
                 if (!RuntimeSetup.PrepareMapData(scratch)) throw new InvalidDataException("发布版本缺少地图数据。");
                 WikiClient.AllowDownloads = false;
+                GameWindow.AllowDiscovery = false;
                 return SelfTest.Run(report);
             }
             catch (Exception error)

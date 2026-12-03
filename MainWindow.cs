@@ -14,13 +14,15 @@ namespace StarbondMap
     internal sealed partial class MainWindow : Form
     {
         private const long FrameLimit = 1450;
-        private const int TrackingInterval = 140, EncounterInterval = 220, StatusInterval = 300;
+        private const int TrackingInterval = 90, EncounterInterval = 220, StatusInterval = 300;
+        private const int HeadingHoldTime = 360, TrackingGuideInterval = 180;
         private const long StablePoseTime = 720, HistoryTime = 12000, NearbyLocationLifetime = 12000;
-        private const int MaximumHistoryFrames = 100;
+        private const int MaximumHistoryFrames = 150;
         private const int StableFrames = 3;
+        private const int AstraxiomEncounterRadius = 42;
         private const string CaptureIdleStatus = "未开始定位 · 请选择使用的功能";
         private const string SceneLoadingStatus = "识别到加载画面，等待新小地图";
-        private enum Section { Map, Locate, Encounter, Chipo, Information }
+        private enum Section { Map, Locate, Encounter, Chipo, FavoriteChipo, Information }
         private sealed class FrameLink
         {
             internal readonly MiniFrame Frame;
@@ -37,34 +39,17 @@ namespace StarbondMap
             internal RegionMatch(MapDefinition map, AbsoluteMatch fix, TeleportAnchor anchor) { Map = map; Fix = fix; Anchor = anchor; }
         }
 
-        private sealed class EncounterItem
+        private sealed class EncounterSighting
         {
-            internal readonly Encounter Record;
-            private readonly string text;
-            internal EncounterItem(Encounter record, bool imported)
-            {
-                Record = record;
-                string status = imported ? "Wiki 已完成" : record.IsManualCompletion ? "手动已完成" : record.Stage == EncounterStage.Complete ? "本机已完成" :
-                    record.Stage == EncounterStage.Pending ? "待核对" : "已登记";
-                text = status + "  ·  " + record.Label;
-            }
-            public override string ToString() { return text; }
-        }
+            internal readonly Disappearance Loss = new Disappearance();
+            internal readonly PointF Location;
+            internal readonly int Radius;
+            internal PointF Expected;
+            internal Similarity Fit;
+            internal byte[] Template;
+            internal bool PassedPlayer;
 
-        private sealed class EncounterWatch
-        {
-            internal Encounter Record;
-            internal readonly MinimapGlyph Glyph;
-            internal readonly Disappearance Loss;
-            internal readonly bool RequireGlyph;
-
-            internal EncounterWatch(Encounter record, MinimapGlyph glyph = null, bool requireGlyph = false)
-            {
-                Record = record;
-                Glyph = glyph;
-                RequireGlyph = requireGlyph;
-                Loss = new Disappearance(glyph == null ? 1 : StableFrames);
-            }
+            internal EncounterSighting(PointF location, int radius) { Location = location; Radius = radius; }
         }
 
         private readonly AtlasView atlas = new AtlasView();
@@ -73,14 +58,14 @@ namespace StarbondMap
         private readonly Panel mapSurface = new Panel { Dock = DockStyle.Fill, BackColor = Theme.PaleTeal };
         private readonly TableLayoutPanel navigation = new TableLayoutPanel();
         private readonly FlowLayoutPanel tools = new FlowLayoutPanel(), statusStrip = new FlowLayoutPanel(), mapPane = new FlowLayoutPanel();
-        private readonly Panel miniPane = new Panel(), recordPane = new Panel();
+        private readonly Panel miniPane = new Panel();
         private readonly FlowLayoutPanel trackingPane = new FlowLayoutPanel();
         private readonly ComboBox maps = Combo("Wiki 地图"), anchors = Combo("Wiki 传送锚点");
         private readonly CheckBox autoRegion = ToolCheck("自动切区", true);
-        private readonly ListBox records = new ListBox();
         private readonly Label gameStatus = TextLabel("等待连接游戏", 17), wikiStatus = TextLabel("正在读取 Wiki", 18);
         private readonly Label locationStatus = TextLabel(CaptureIdleStatus, 21), actionStatus = TextLabel("", 57), progressStatus = TextLabel("", 42);
         private readonly Label mapSelection = TextLabel("", 28), encounterHint = TextLabel("", 32);
+        private readonly CheckBox showReading = ToolCheck("阅读物"), showFixedChests = ToolCheck("固定宝箱");
         private readonly Label gameBay = new GameDockLabel { Text = "游戏窗口停靠位，16:9 自动适应。在「地图」中选择「连接游戏」" };
         private readonly Label workspaceTitle = TextLabel("星原探索地图", 39);
         private readonly Label atlasCaption = new MapCaption(), atlasTarget = new MapCaption();
@@ -88,18 +73,13 @@ namespace StarbondMap
         private readonly Button completeOnMap = Button("标记已完成");
         private readonly Button connect = Button("连接游戏"), automatic = Button("自动重定位"), startCalibration = Button("手动校准"),
             applyCalibration = Button("应用校准"), anchorReset = Button("用锚点重置"), register = Button("登记奇遇"),
-            confirm = Button("确认完成"), undo = Button("撤销"), importedButton = Button("导入进度"), expandMap = Button("展开地图");
+            importedButton = Button("导入进度"), expandMap = Button("展开地图");
         private readonly System.Windows.Forms.Timer pulse = new System.Windows.Forms.Timer { Interval = TrackingInterval };
         private readonly System.Windows.Forms.Timer windowPulse = new System.Windows.Forms.Timer { Interval = 80 };
-        private const int VisibilitySaveInterval = 1200;
-        private const string VisibilitySaveError = "隐藏点位记忆保存失败。";
-        private readonly System.Windows.Forms.Timer visibilitySave = new System.Windows.Forms.Timer { Interval = VisibilitySaveInterval };
         private readonly Dictionary<string, PointF> lastLocations = new Dictionary<string, PointF>(StringComparer.Ordinal);
         private readonly ConcurrentDictionary<string, TeleportAnchor[]> teleportIndex = new ConcurrentDictionary<string, TeleportAnchor[]>(StringComparer.Ordinal);
-        private readonly Dictionary<string, EncounterWatch> evidence = new Dictionary<string, EncounterWatch>(StringComparer.Ordinal);
         private readonly Dictionary<WikiFeature, MinimapGlyph> minimapGlyphs = new Dictionary<WikiFeature, MinimapGlyph>();
-        private HashSet<string> previousMinimapMisses = new HashSet<string>(StringComparer.Ordinal);
-        private HashSet<string> previousMinimapSightings = new HashSet<string>(StringComparer.Ordinal);
+        private readonly Dictionary<string, EncounterSighting> encounterSightings = new Dictionary<string, EncounterSighting>(StringComparer.Ordinal);
         private HashSet<string> previousChallengeChecks = new HashSet<string>(StringComparer.Ordinal);
         private readonly List<FrameLink> recent = new List<FrameLink>();
         private readonly List<Landmark> landmarks = new List<Landmark>();
@@ -115,15 +95,16 @@ namespace StarbondMap
         private bool loaded, layoutPending, arranging, resizing;
         private bool windowsSuspended, gameWasForeground;
         private bool expandedMap, centerOnMapOpening;
-        private bool compactHeader;
         private bool mapCompletionSelection;
         private string mapCompletionError;
         private Rectangle dockedGameBounds;
         private long lastSuccessfulCapture, lastReliableFrame, lastEncounterScan, lastStatusUpdate, stableSince;
+        private long lastHeadingTick, lastTrackingGuide;
         private MapDefinition currentMap;
         private MapRaster raster;
         private WikiPoint[] points;
         private WikiPoint[] encounterPoints = new WikiPoint[0];
+        private WikiPoint[] referencePoints = new WikiPoint[0];
         private WikiPoint chosen, anchor;
         private TeleportAnchor[] teleportAnchors = new TeleportAnchor[0];
         private TeleportAnchor automaticAnchor;
@@ -139,8 +120,15 @@ namespace StarbondMap
 
         internal MainWindow(string storePath)
         {
+            encounterKinds = new[]
+            {
+                new EncounterFilterTile("解谜", WikiFeature.ChipoPuzzle), new EncounterFilterTile("挑战", WikiFeature.ExplorationChallenge),
+                new EncounterFilterTile("乌咪", WikiFeature.Umi), new EncounterFilterTile("星律", WikiFeature.Astraxiom),
+                encounterFixedChests, encounterReading
+            };
             progress = new ProgressStore(storePath);
             mapTools = new MapToolState(Path.Combine(Path.GetDirectoryName(Path.GetFullPath(storePath)), "map-tools.json"));
+            encounterImageDirectory = Path.Combine(Path.GetDirectoryName(Path.GetFullPath(storePath)), "奇遇图片");
             Text = "星原探索地图";
             BackColor = Theme.Mist;
             ForeColor = Theme.Ink;
@@ -152,11 +140,21 @@ namespace StarbondMap
             KeyPreview = true;
             BuildUi();
             pulse.Tick += (s, e) => Pulse();
-            windowPulse.Tick += (s, e) => WatchWindows();
-            visibilitySave.Tick += (s, e) => FlushMinimapVisibility();
+            windowPulse.Tick += (s, e) =>
+            {
+                WatchWindows();
+                SyncEncounterHotkey();
+                RefreshEncounterImage(false);
+            };
+            liveRewardTimer.Tick += (s, e) => ReadLiveRewardFrame();
             Resize += (s, e) => QueueLayout();
             Move += (s, e) => QueueLayout();
-            gameStatus.TextChanged += (s, e) => MeasureStatus();
+            gameStatus.TextChanged += (s, e) =>
+            {
+                gameStatus.AccessibleDescription = null;
+                chipoDetails.SetToolTip(gameStatus, null);
+                MeasureStatus();
+            };
             locationStatus.TextChanged += (s, e) => MeasureStatus();
             wikiStatus.TextChanged += (s, e) => MeasureStatus();
             encounterAreaProgress.TextChanged += (s, e) => MeasureStatus();
@@ -224,11 +222,15 @@ namespace StarbondMap
             header.Dock = DockStyle.Top;
             header.BackColor = Theme.Mist;
             header.Paint += (s, e) => BottomBorder(header, e.Graphics);
-            sectionButtons = new[] { Button("地图"), Button("定位"), Button("寻找奇遇"), Button("寻找奇波") };
+            sectionButtons = new[] { Button("地图"), Button("定位"), Button("奇遇与收集"), Button("图鉴与星结"), Button("收藏与刷新点") };
             sectionButtons[0].Click += (s, e) => SelectSection(Section.Map);
             sectionButtons[1].Click += (s, e) => { SelectSection(Section.Locate); StartLiveCapture(); };
             sectionButtons[2].Click += (s, e) => OpenMapSearch(Section.Encounter);
             sectionButtons[3].Click += (s, e) => OpenMapSearch(Section.Chipo);
+            sectionButtons[4].Click += (s, e) => OpenMapSearch(Section.FavoriteChipo);
+            chipoDetails.SetToolTip(sectionButtons[2], "寻找奇遇和收集点");
+            chipoDetails.SetToolTip(sectionButtons[3], "补图鉴和追踪星结奖励");
+            chipoDetails.SetToolTip(sectionButtons[4], "收藏奇波与刷新点指引");
             expandMap.Click += (s, e) =>
             {
                 expandedMap = !expandedMap;
@@ -249,8 +251,6 @@ namespace StarbondMap
             }
             ((MapButton)sectionButtons[0]).Artwork = () => atlas.FeatureIcon(WikiFeature.StarNode);
             ((MapButton)sectionButtons[1]).Artwork = () => atlas.FeatureIcon(WikiFeature.TeleportPortal);
-            ((MapButton)sectionButtons[2]).Artwork = () => atlas.FeatureIcon(WikiFeature.ExplorationChallenge);
-            ((MapButton)sectionButtons[3]).Artwork = () => chipoNavigationIcon;
             header.Controls.Add(navigation);
             BuildAccountRow();
             var titleBar = new Panel { Dock = DockStyle.Top, Height = 39, BackColor = Theme.Mist };
@@ -267,6 +267,8 @@ namespace StarbondMap
 
             var showPoints = ToolCheck("Wiki 点位");
             showPoints.CheckedChanged += (s, e) => { atlas.ShowWikiPoints = showPoints.Checked; atlas.Invalidate(); };
+            LinkReferenceFilter(showReading, encounterReading);
+            LinkReferenceFilter(showFixedChests, encounterFixedChests);
             mapPane.Size = new Size(530, 245);
             mapPane.AutoScroll = true;
             mapPane.WrapContents = true;
@@ -274,7 +276,7 @@ namespace StarbondMap
             var mapSources = Row(maps, connect, reload);
             mapSources.Name = "mapSources";
             mapSources.Margin = new Padding(0, 0, 14, 0);
-            var mapActions = Row(autoRegion, showPoints);
+            var mapActions = Row(autoRegion, showPoints, showReading, showFixedChests);
             mapActions.Name = "mapActions";
             mapPane.Controls.AddRange(new Control[] { mapSources, mapActions, mapSelection });
             mapPane.SetFlowBreak(mapActions, true);
@@ -325,34 +327,10 @@ namespace StarbondMap
             anchorReset.Click += (s, e) => { WikiPoint target = anchors.SelectedItem as WikiPoint; if (target != null) RestartSearch(target); };
             register.Click += (s, e) => ToggleRegister();
 
-            recordPane.Size = new Size(448, 245);
-            recordPane.Margin = new Padding(0, 0, 10, 0);
-            records.Dock = DockStyle.Fill;
-            records.IntegralHeight = false;
-            records.BackColor = Color.FromArgb(255, 253, 247);
-            records.ForeColor = Theme.Ink;
-            records.BorderStyle = BorderStyle.FixedSingle;
-            records.AccessibleName = "本机奇遇记录";
-            records.SelectedIndexChanged += (s, e) => EnableActions();
-            var recordActions = Row(register, confirm, undo, importedButton);
-            recordActions.Dock = DockStyle.Bottom;
-            recordActions.Name = "recordActions";
-            progressStatus.Dock = DockStyle.Bottom;
-            progressStatus.TextAlign = ContentAlignment.TopLeft;
-            progressStatus.Visible = false;
-            encounterHint.Dock = DockStyle.Bottom;
-            encounterHint.TextAlign = ContentAlignment.TopLeft;
-            encounterHint.Visible = false;
-            recordPane.Controls.Add(records);
-            recordPane.Controls.Add(encounterHint);
-            recordPane.Controls.Add(progressStatus);
-            recordPane.Controls.Add(recordActions);
-            BuildEncounterGuide();
-            confirm.Click += (s, e) => ChangeRecord(true);
-            undo.Click += (s, e) => ChangeRecord(false);
+            BuildEncounterPane();
             BuildChipoPane();
             BuildInformationPane();
-            tools.Controls.AddRange(new Control[] { mapPane, miniPane, trackingPane, recordPane, chipoPane, informationPane });
+            tools.Controls.AddRange(new Control[] { mapPane, miniPane, trackingPane, encounterPane, chipoPane, informationPane });
             statusStrip.BackColor = Theme.Mist;
             statusStrip.Padding = new Padding(15, 9, 8, 7);
             statusStrip.WrapContents = true;
@@ -384,31 +362,31 @@ namespace StarbondMap
         private void ArrangeHeader()
         {
             bool compact = expandedMap || side.Height < 540;
-            int columns = compact ? 4 : 2;
-            int rows = compact ? 1 : 2;
-            if (compactHeader != compact || navigation.Controls.Count == 0)
+            if (navigation.Controls.Count == 0)
             {
                 navigation.SuspendLayout();
-                navigation.Controls.Clear();
-                navigation.ColumnStyles.Clear();
-                navigation.RowStyles.Clear();
-                navigation.ColumnCount = columns;
-                navigation.RowCount = rows;
-                for (int i = 0; i < columns; i++) navigation.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f / columns));
-                for (int i = 0; i < rows; i++) navigation.RowStyles.Add(new RowStyle(SizeType.Percent, 100f / rows));
+                navigation.ColumnCount = 6;
+                navigation.RowCount = 2;
+                for (int i = 0; i < 6; i++) navigation.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f / 6));
+                for (int i = 0; i < 2; i++) navigation.RowStyles.Add(new RowStyle(SizeType.Percent, 50));
                 for (int i = 0; i < sectionButtons.Length; i++)
-                    navigation.Controls.Add(sectionButtons[i], i % columns, i / columns);
+                {
+                    bool utility = i < 2;
+                    navigation.Controls.Add(sectionButtons[i], utility ? i * 3 : (i - 2) * 2, utility ? 0 : 1);
+                    navigation.SetColumnSpan(sectionButtons[i], utility ? 3 : 2);
+                }
                 navigation.ResumeLayout(true);
-                compactHeader = compact;
             }
             header.Padding = compact ? new Padding(10, 6, 6, 4) : new Padding(15, 12, 11, 8);
             Control title = workspaceTitle.Parent;
             title.Height = compact ? 31 : 41;
             accountStatus.Visible = !compact;
+            bool showAccountCards = !expandedMap;
+            accountLevels.Visible = accountCommands.Visible = showAccountCards;
             accountLevels.Height = compact ? 39 : 59;
             accountCommands.Height = compact ? 33 : 38;
             header.Height = header.Padding.Vertical + title.Height + (compact ? 0 : accountStatus.Height) +
-                accountLevels.Height + accountCommands.Height + (compact ? 37 : 132);
+                (showAccountCards ? accountLevels.Height + accountCommands.Height : 0) + (compact ? 68 : 109);
         }
 
         private void BuildMapChrome()
@@ -479,7 +457,7 @@ namespace StarbondMap
         private WikiPoint SelectedWikiEncounter()
         {
             return mapCompletionSelection && MapCompletionMode && currentMap != null && chosen != null && chosen.FeatureLabel != null &&
-                atlas.Selected == chosen && encounterPoints.Contains(chosen) &&
+                atlas.Selected == chosen && (chosen.IsReferencePoint ? referencePoints : encounterPoints).Contains(chosen) &&
                 atlas.PointShown(chosen) ? chosen : null;
         }
 
@@ -493,7 +471,7 @@ namespace StarbondMap
         private void ShowMapChrome()
         {
             string name = currentMap == null ? "Wiki 地图" : currentMap.Name;
-            ExplorationArea area = section == Section.Chipo ? ActiveChipoArea : displayedEncounterArea;
+            ExplorationArea area = IsChipoSection ? ActiveChipoArea : displayedEncounterArea;
             if (area != null) name += " · " + area.Name;
             atlasCaption.Text = name;
             UpdateMapTarget();
@@ -504,6 +482,7 @@ namespace StarbondMap
         {
             WikiPoint selected = SelectedWikiEncounter();
             Encounter local = SelectedLocalEncounter();
+            UpdateEncounterActions(selected, local);
             bool showingCompletion = selected != null || local != null;
             if (!showingCompletion)
             {
@@ -514,12 +493,15 @@ namespace StarbondMap
             {
                 string name = selected == null ? local.Label : selected.ToString();
                 atlasTarget.Text = mapCompletionError == null ? name : mapCompletionError + " · " + name;
-                completeOnMap.AccessibleDescription = storeReady ? "手动完成 " + atlasTarget.Text : "本机进度不可写入";
+                completeOnMap.AccessibleDescription = CanCompleteEncounterPoint ? "手动完成 " + atlasTarget.Text :
+                    "当前无法标记点位";
             }
+            else if (chosen != null && chosen.IsReferencePoint && atlas.PointShown(chosen))
+                atlasTarget.Text = chosen.ToString();
             else
             {
                 WikiPoint target = atlas.GuideTarget;
-                int spawn = section == Section.Chipo && target != null ? Array.IndexOf(chipoSpawns, target) : -1;
+                int spawn = IsChipoSection && target != null ? Array.IndexOf(RemainingChipoSpawns(), target) : -1;
                 atlasTarget.Text = target == null ? "" : (spawn >= 0 ? "目标 " + (spawn + 1) + " · " + chosenChipo.Name : target.Name) +
                     (atlas.Current && atlas.Player.HasValue ? " · 直线指引" : " · 目标点位");
             }
@@ -541,12 +523,13 @@ namespace StarbondMap
             atlasCaption.Visible = !overlapsTitle;
             zoomIn.Visible = zoomOut.Visible = centerAtlas.Visible = reserveZoom;
             atlasTarget.Visible = atlasTarget.Text.Length != 0 && (showingCompletion ? labelWidth > 0 : atlas.ClientSize.Height >= 110);
-            completeOnMap.Enabled = showingCompletion && storeReady;
+            completeOnMap.Enabled = showingCompletion && CanCompleteEncounterPoint;
             completeOnMap.Visible = showingCompletion;
         }
 
         private void SelectSection(Section selected)
         {
+            bool showChipo = selected == Section.Chipo || selected == Section.FavoriteChipo;
             if (selected != Section.Information) StopAccountAction();
             if (section != selected && (calibrationFrame != null || choosingIcon)) CancelChoice();
             if (section != selected && pickingAir) SetAirMarking(false);
@@ -555,13 +538,12 @@ namespace StarbondMap
                 actionStatus.Text = "";
                 atlas.SelectedLocal = null;
                 mapCompletionSelection = false;
-            }
-            if (selected != Section.Chipo)
-            {
+                if (showChipo) chosen = atlas.Selected = null;
                 chipoPreviewMap = null;
                 browseSelectedChipo = false;
+                tools.AutoScrollPosition = Point.Empty;
             }
-            if (section != selected) tools.AutoScrollPosition = Point.Empty;
+            bool changedChipoLayout = IsChipoSection != showChipo;
             section = selected;
             if (!IsMapSearch) centerOnMapOpening = false;
             bool returnToDock = expandedMap && !IsMapSearch;
@@ -580,28 +562,35 @@ namespace StarbondMap
             mapPane.Visible = selected == Section.Map;
             miniPane.Visible = selected == Section.Locate || (selected == Section.Encounter && choosingIcon);
             trackingPane.Visible = selected == Section.Locate;
-            recordPane.Visible = selected == Section.Encounter;
-            chipoPane.Visible = selected == Section.Chipo;
+            encounterPane.Visible = selected == Section.Encounter;
+            chipoPane.Visible = showChipo;
+            chipoPane.AccessibleName = selected == Section.FavoriteChipo ? "收藏与刷新点" : "图鉴与星结";
+            chipoRescan.Visible = chipoSupplement.Visible = selected == Section.Chipo;
+            favoriteChiposOnly.Visible = selected == Section.Chipo;
             informationPane.Visible = selected == Section.Information;
             encounterAreaProgress.Visible = selected == Section.Encounter;
-            chipoSummary.Visible = selected == Section.Chipo;
+            chipoSummary.Visible = showChipo;
             UpdateStatusVisibility();
-            if (returnToDock) Arrange();
+            if (returnToDock || (changedChipoLayout && game != null && !game.DockedBounds.IsEmpty)) Arrange();
             else if (loaded) ShowLayout(dockedGameBounds);
             ShowAerialMarkers();
             UpdateMapGuide();
             UpdateEncounterHint();
+            SyncEncounterHotkey();
         }
 
-        private bool IsMapSearch { get { return section == Section.Encounter || section == Section.Chipo; } }
+        private bool IsChipoSection { get { return section == Section.Chipo || section == Section.FavoriteChipo; } }
+        private bool IsMapSearch { get { return section == Section.Encounter || IsChipoSection; } }
 
         private void OpenMapSearch(Section selected)
         {
+            bool changed = section != selected;
             SelectSection(selected);
+            if (changed && IsChipoSection) ApplyChipoPageFilters();
             centerOnMapOpening = true;
             StartLiveCapture();
             CenterOpenedMap();
-            if (selected == Section.Chipo) OpenChipoCatalog();
+            if (IsChipoSection) OpenChipoCatalog();
         }
 
         private void CenterOpenedMap()
@@ -613,15 +602,30 @@ namespace StarbondMap
             atlas.CenterAt(atlas.Player.Value);
         }
 
+        private void LinkReferenceFilter(CheckBox mapFilter, CheckBox encounterFilter)
+        {
+            mapFilter.CheckedChanged += (s, e) => encounterFilter.Checked = mapFilter.Checked;
+            encounterFilter.CheckedChanged += (s, e) =>
+            {
+                mapFilter.Checked = encounterFilter.Checked;
+                UpdateMapVisibility();
+            };
+        }
+
         private void UpdateMapVisibility()
         {
-            atlas.Visible = IsMapSearch || calibrationFrame != null;
+            bool browseReferences = !choosingIcon && (section == Section.Map || section == Section.Encounter);
+            atlas.ShowReading = browseReferences && showReading.Checked;
+            atlas.ShowFixedChests = browseReferences && showFixedChests.Checked;
+            if (chosen != null && chosen.IsReferencePoint && !atlas.PointShown(chosen)) ClearMapSelection();
+            atlas.Visible = IsMapSearch || calibrationFrame != null || atlas.ShowReading || atlas.ShowFixedChests;
             expandMap.Visible = IsMapSearch;
+            atlas.Invalidate();
         }
 
         private void UpdateStatusVisibility()
         {
-            bool summary = section == Section.Encounter || section == Section.Chipo;
+            bool summary = section == Section.Encounter || IsChipoSection;
             wikiStatus.Visible = !summary || !SourceReady;
             locationStatus.Visible = !summary || (captureEnabled && !tracking.HasValue);
             MeasureStatus();
@@ -630,8 +634,14 @@ namespace StarbondMap
         private void UpdateEncounterHint()
         {
             if (section != Section.Encounter) return;
-            encounterHint.Text = actionStatus.Text.Length != 0 ? actionStatus.Text :
-                nearbyEncounters.Checked ? encounterGuideText : "定位稳定后自动识别奇遇，已完成的标点会隐藏。";
+            if (actionStatus.Text.Length != 0)
+            {
+                WikiPoint target = CurrentGuidedEncounter();
+                string guide = target == null ? encounterGuideText : "当前指引 · " + target.Name;
+                encounterHint.Text = nearbyEncounters.Checked && mapCompletionSelection && !string.IsNullOrEmpty(guide) ?
+                    guide + "    " + actionStatus.Text : actionStatus.Text;
+            }
+            else encounterHint.Text = nearbyEncounters.Checked ? encounterGuideText : "定位稳定后自动识别奇遇，已完成的标点会隐藏。";
         }
 
         private static void BottomBorder(Control control, Graphics graphics)
@@ -657,12 +667,22 @@ namespace StarbondMap
             RefreshWiki();
             pulse.Start();
             windowPulse.Start();
+            liveRewardTimer.Start();
+            OpenChipoCatalog();
+            WatchEncounterHotkeyForeground();
         }
 
         protected override void OnActivated(EventArgs e)
         {
             base.OnActivated(e);
             QueueLayout();
+            SyncEncounterHotkey();
+        }
+
+        protected override void OnDeactivate(EventArgs e)
+        {
+            base.OnDeactivate(e);
+            SyncEncounterHotkey();
         }
 
         protected override async void OnShown(EventArgs e)
@@ -776,7 +796,8 @@ namespace StarbondMap
                 else if (game.SharesDesktop(Handle))
                 {
                     connect.Text = "连接游戏";
-                    gameStatus.Text = game.Dock(RectangleToScreen(ClientRectangle));
+                    Rectangle bounds = RectangleToScreen(ClientRectangle);
+                    ShowDockStatus(IsChipoSection ? game.Dock(bounds, 300) : game.Dock(bounds));
                 }
                 else
                 {
@@ -787,6 +808,18 @@ namespace StarbondMap
                 ShowLayout(game == null ? Rectangle.Empty : game.DockedBounds);
             }
             finally { arranging = false; }
+        }
+
+        private void ShowDockStatus(string status)
+        {
+            const string connected = "游戏已停靠";
+            if (IsChipoSection && status.StartsWith(connected + " · ", StringComparison.Ordinal))
+            {
+                gameStatus.Text = connected;
+                gameStatus.AccessibleDescription = status;
+                chipoDetails.SetToolTip(gameStatus, status);
+            }
+            else gameStatus.Text = status;
         }
 
         private void ShowLayout(Rectangle gameOnScreen)
@@ -802,8 +835,12 @@ namespace StarbondMap
             gameBay.Visible = reserveGameBay;
             if (expandedMap)
             {
-                int toolsHeight = Math.Min(section == Section.Encounter || section == Section.Chipo ||
-                    section == Section.Information ? 218 : 170, ClientSize.Height / 2);
+                const int minimumExpandedAtlas = 160;
+                ArrangeHeader();
+                int desiredHeight = IsChipoSection ? 270 :
+                    section == Section.Encounter || section == Section.Information ? 218 : 170;
+                int available = Math.Max(0, ClientSize.Height - header.Height - minimumExpandedAtlas);
+                int toolsHeight = Math.Min(Math.Min(desiredHeight, ClientSize.Height / 2), available);
                 operations.Bounds = new Rectangle(0, 0, ClientSize.Width, toolsHeight);
                 side.Bounds = new Rectangle(0, toolsHeight, ClientSize.Width, ClientSize.Height - toolsHeight);
             }
@@ -834,12 +871,12 @@ namespace StarbondMap
             }
             else
             {
-                int maximum = section == Section.Encounter || section == Section.Chipo || section == Section.Information ? 255 : 200;
+                int maximum = section == Section.Encounter || IsChipoSection || section == Section.Information ? 255 : 200;
                 int height = Math.Min(maximum, Math.Max(140, ClientSize.Height - 244));
                 side.Bounds = new Rectangle(0, 0, ClientSize.Width, ClientSize.Height - height);
                 operations.Bounds = new Rectangle(0, side.Height, ClientSize.Width, height);
             }
-            ArrangeHeader();
+            if (!expandedMap) ArrangeHeader();
             MeasureStatus();
             int usable = Math.Max(165, operations.Width - tools.Padding.Horizontal - 22);
             int paneHeight = Math.Max(92, operations.Height - statusStrip.Height - tools.Padding.Vertical - 1);
@@ -912,6 +949,7 @@ namespace StarbondMap
             points = null;
             SetEncounterAreas(MapPointSet.NoAreas);
             encounterPoints = new WikiPoint[0];
+            referencePoints = new WikiPoint[0];
             teleportAnchors = new TeleportAnchor[0];
             regionEntry = null;
             pointsStatus = "正在读取点位";
@@ -927,9 +965,9 @@ namespace StarbondMap
             atlas.Follow = true;
             anchors.Items.Clear();
             mapLoad = new CancellationTokenSource();
-            atlas.SetMap(map, mapLoad.Token, map == null ? null : progress.HiddenOnMinimap(map.Id));
+            atlas.SetMap(map, mapLoad.Token);
             if (raster != null) { raster.Dispose(); raster = null; }
-            RefreshRecords();
+            RefreshEncounterProgress();
             ShowAerialMarkers();
             UpdateChipoSpawns();
             RefreshChipoList();
@@ -950,6 +988,7 @@ namespace StarbondMap
                 WikiPoint[] loaded = data.Points;
                 points = loaded;
                 encounterPoints = loaded.Where(p => p.Feature != WikiFeature.None).ToArray();
+                referencePoints = loaded.Where(p => p.IsReferencePoint).ToArray();
                 SetEncounterAreas(data.Areas);
                 teleportAnchors = TeleportAnchor.Build(loaded);
                 teleportIndex[map.Id] = teleportAnchors;
@@ -957,7 +996,7 @@ namespace StarbondMap
                 anchors.Items.AddRange(points.Where(p => p.IsAnchor).OrderBy(p => p.Type != "star_node").ThenBy(p => p.Name).Cast<object>().ToArray());
                 pointsStatus = points.Length + " 个 Wiki 点位";
                 if (BrowseSelectedChipoRegion()) return;
-                RefreshRecords();
+                RefreshEncounterProgress();
                 ShowAerialMarkers();
                 UpdateChipoSpawns();
                 RefreshChipoList();
@@ -1106,13 +1145,15 @@ namespace StarbondMap
             MiniFrame previous = latest;
             long previousTick = missedMotion ? lastReliableFrame : lastSuccessfulCapture;
             FrameLink reading = null;
+            Action acceptCrop = null;
             string error = null;
             try
             {
                 reading = await Task.Run(() =>
                 {
-                    MiniFrame frame = attached.Capture();
-                    Similarity? motion = previous != null && previousTick != 0 && frame.Tick > previousTick &&
+                    MiniFrame frame = attached.Capture(request, out acceptCrop);
+                    Similarity? motion = previous != null && previous.CaptureGeometry == frame.CaptureGeometry &&
+                        previousTick != 0 && frame.Tick > previousTick &&
                         frame.Tick - previousTick <= FrameLimit && previous.ImageHash != frame.ImageHash ?
                         FrameMatcher.Find(previous, frame) : null;
                     return new FrameLink(frame, motion);
@@ -1129,11 +1170,17 @@ namespace StarbondMap
                 ResetFrames(error);
                 return;
             }
+            acceptCrop();
             AcceptFrame(reading.Frame, reading.ToPrevious);
         }
 
         private void AcceptFrame(MiniFrame frame, Similarity? motion)
         {
+            if (!frame.LoadingScreen && latest != null && latest.CaptureGeometry != frame.CaptureGeometry)
+            {
+                ResetFrames("小地图截取已校正，正在重新定位");
+                motion = null;
+            }
             long previousTick = missedMotion ? lastReliableFrame : lastSuccessfulCapture;
             long elapsed = previousTick == 0 ? FrameLimit + 1 : frame.Tick - previousTick;
             bool continuous = elapsed > 0 && elapsed <= FrameLimit;
@@ -1152,16 +1199,17 @@ namespace StarbondMap
                 if (continuous && tracking.HasValue && frame.Usable)
                 {
                     lastReliableFrame = frame.Tick;
+                    UpdateTrackedHeading(frame, tracking.Value, true);
                     ObserveStability(true, frame.Tick);
                     CenterOpenedMap();
                     ScanEncounters(frame);
-                    UpdateMapGuide();
+                    UpdateTrackingGuide(frame.Tick);
                     EnableActions();
                 }
                 else
                 {
+                    ClearTrackedHeading();
                     ObserveStability(false, frame.Tick);
-                    evidence.Clear();
                     ResetMinimapObservations();
                 }
                 return;
@@ -1171,8 +1219,8 @@ namespace StarbondMap
             {
                 // 下一帧仍与上次定位成功的画面配准。
                 missedMotion = true;
+                if (frame.Tick - lastHeadingTick > HeadingHoldTime) ClearTrackedHeading();
                 ObserveStability(false, frame.Tick);
-                evidence.Clear();
                 ResetMinimapObservations();
                 EnableActions();
                 return;
@@ -1257,9 +1305,35 @@ namespace StarbondMap
             PointF point = fit.Apply(MiniFrame.Center);
             lastReliableFrame = lastSuccessfulCapture;
             lastLocations[currentMap.Id] = point;
-            if (latest.PlayerHeading.HasValue) atlas.PlayerHeading = latest.PlayerHeading.Value + fit.Angle;
+            UpdateTrackedHeading(latest, fit, animate);
             atlas.Fix(point, fit.Scale, true, animate);
             CenterOpenedMap();
+            if (animate) UpdateTrackingGuide(latest.Tick);
+            else UpdateMapGuide();
+        }
+
+        private void UpdateTrackedHeading(MiniFrame frame, Similarity fit, bool animate)
+        {
+            double? heading = fit.MapHeading(frame.PlayerHeading);
+            if (heading.HasValue)
+            {
+                lastHeadingTick = frame.Tick;
+                atlas.SetPlayerHeading(heading, animate);
+            }
+            else if (!animate || lastHeadingTick == 0 || frame.Tick - lastHeadingTick > HeadingHoldTime)
+                ClearTrackedHeading();
+        }
+
+        private void ClearTrackedHeading()
+        {
+            lastHeadingTick = 0;
+            atlas.PlayerHeading = null;
+        }
+
+        private void UpdateTrackingGuide(long tick)
+        {
+            if (!IsMapSearch || (lastTrackingGuide != 0 && tick - lastTrackingGuide < TrackingGuideInterval)) return;
+            lastTrackingGuide = tick;
             UpdateMapGuide();
         }
 
@@ -1277,10 +1351,11 @@ namespace StarbondMap
             automaticAnchor = null;
             atlas.SetAnchorMarker(anchor);
             ObserveStability(false, 0);
-            evidence.Clear();
             ResetMinimapObservations();
             atlas.FinishPlayerMotion();
             atlas.Current = false;
+            ClearTrackedHeading();
+            lastTrackingGuide = 0;
             atlas.Invalidate();
             UpdateMapGuide();
             ShowState();
@@ -1323,6 +1398,64 @@ namespace StarbondMap
             PointF previous;
             return lastReliableFrame != 0 && tick >= lastReliableFrame && tick - lastReliableFrame <= NearbyLocationLifetime &&
                 lastLocations.TryGetValue(currentMap.Id, out previous) ? previous : (PointF?)null;
+        }
+
+        private async Task<Tuple<MiniFrame, AbsoluteMatch>> FindWhileReacquiring(MiniFrame origin, GrayRaster reference,
+            PointF? nearby, CancellationTokenSource request)
+        {
+            CancellationToken stop = request.Token;
+            using (var wideSearch = CancellationTokenSource.CreateLinkedTokenSource(stop))
+            {
+                CancellationToken wideToken = wideSearch.Token;
+                Task<AbsoluteMatch> wide = Task.Run(() => AbsoluteMatcher.Find(origin, reference, null, 0, wideToken), wideToken);
+                try
+                {
+                    if (nearby.HasValue)
+                    {
+                        var local = await RetryNearbyWhileWideSearch(origin, reference, wide, request);
+                        if (local != null) return local;
+                    }
+                    return Tuple.Create(origin, await wide);
+                }
+                finally
+                {
+                    CancelWideSearch(wide, wideSearch);
+                }
+            }
+        }
+
+        private static void CancelWideSearch(Task<AbsoluteMatch> wide, CancellationTokenSource source)
+        {
+            if (!wide.IsCompleted) source.Cancel();
+            // 近处恢复无需等待全图退出，但仍观察后台任务的异常。
+            wide.ContinueWith(failed => System.Diagnostics.Trace.TraceWarning("全图匹配失败。{0}", failed.Exception),
+                TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously);
+        }
+
+        private async Task<Tuple<MiniFrame, AbsoluteMatch>> RetryNearbyWhileWideSearch(MiniFrame lastChecked,
+            GrayRaster reference, Task<AbsoluteMatch> wide, CancellationTokenSource request)
+        {
+            CancellationToken stop = request.Token;
+            while (!wide.IsCompleted && await Task.WhenAny(wide, Task.Delay(120, stop)) != wide)
+            {
+                stop.ThrowIfCancellationRequested();
+                if (closing || search != request || tracking.HasValue || sceneChangePending ||
+                    calibrationFrame != null || !SourceReady || !Fresh) break;
+                MiniFrame frame = latest;
+                PointF? recentLocation = RecentLocation(lastSuccessfulCapture);
+                if (!recentLocation.HasValue) break;
+                if (frame.ImageHash == lastChecked.ImageHash) continue;
+                lastChecked = frame;
+                AbsoluteMatch result = await Task.Run(() =>
+                    AbsoluteMatcher.Find(frame, reference, recentLocation, 340, stop), stop);
+                if (closing || search != request || !Fresh || tracking.HasValue || sceneChangePending ||
+                    calibrationFrame != null || !SourceReady) break;
+                if (result == null || result.Score < .86) continue;
+                Similarity? aligned = Rebase(frame, result.Transform);
+                if (aligned.HasValue && Calibration.InsideMap(aligned.Value.Apply(MiniFrame.Center), currentMap.Size))
+                    return Tuple.Create(frame, result);
+            }
+            return null;
         }
 
         private async void TryAutomatic()
@@ -1381,7 +1514,12 @@ namespace StarbondMap
                     trackingStatus = afterSceneChange ? "加载结束，正在匹配地区底图" : "正在扩大底图搜索范围";
                     ShowState();
                     if (!afterSceneChange && seed.HasValue)
-                        result = await Task.Run(() => AbsoluteMatcher.Find(origin, reference, null, 0, token), token);
+                    {
+                        PointF? nearby = !usedAnchor && entered == null ? RecentLocation(origin.Tick) : null;
+                        var recovered = await FindWhileReacquiring(origin, reference, nearby, request);
+                        origin = recovered.Item1;
+                        result = recovered.Item2;
+                    }
                     if (!closing && search == request && result == null && Fresh)
                     {
                         IEnumerable<MapDefinition> scope = AutoRegionAllowed ? maps.Items.OfType<MapDefinition>() : new[] { selectedMap };
@@ -1651,7 +1789,7 @@ namespace StarbondMap
         {
             if (currentMap == null || !Calibration.InsideMap(at, currentMap.Size))
             {
-                if (mapCompletionSelection) ClearMapSelection();
+                if (mapCompletionSelection || (chosen != null && chosen.IsReferencePoint)) ClearMapSelection();
                 return;
             }
             if (calibrationFrame != null)
@@ -1664,7 +1802,7 @@ namespace StarbondMap
                 ShowPicks();
                 return;
             }
-            if (section == Section.Chipo)
+            if (IsChipoSection)
             {
                 WikiPoint spawn = atlas.PickGuideMarker(at);
                 if (spawn != null)
@@ -1690,7 +1828,9 @@ namespace StarbondMap
                 atlas.SelectedLocal != null ? "已选 " + atlas.SelectedLocal.Label + "。" : "已清除点位选择。";
             actionStatus.Text = !selected && section == Section.Encounter && nearbyEncounters.Checked && !choosingIcon ? "" : selectionText;
             mapSelection.Text = selected ? selectionText : "";
+            displayedImageMap = null;
             UpdateMapTarget();
+            SyncEncounterHotkey();
             atlas.Invalidate();
         }
 
@@ -1702,6 +1842,7 @@ namespace StarbondMap
             if (actionStatus.Text == mapSelection.Text) actionStatus.Text = "";
             mapSelection.Text = "";
             UpdateMapTarget();
+            SyncEncounterHotkey();
             atlas.Invalidate();
         }
 
@@ -1752,13 +1893,12 @@ namespace StarbondMap
                 !(r.WikiPointKey ?? r.Key).StartsWith("local-", StringComparison.Ordinal) && Similarity.Distance(r.Location, at) < fit.Scale * 9) : null;
             if (nearby != null)
             {
-                RefreshRecords(nearby.Key);
-                actionStatus.Text = "附近已有此图标的登记，请在奇遇列表中处理已有记录。";
+                actionStatus.Text = "附近已有此图标的登记，可在地图上选择该奇遇。";
                 return;
             }
             if ((target != null && IsCompleted(target)) || (old != null && old.Stage != EncounterStage.Registered))
             {
-                actionStatus.Text = "该点位已有完成或待核对记录，可在奇遇记录中处理。";
+                actionStatus.Text = "该点位已有完成或待核对记录。未完成时可在地图上选择它。";
                 return;
             }
             string key = old != null ? old.Key : target != null ? target.Id : "local-" + Guid.NewGuid().ToString("N");
@@ -1766,11 +1906,8 @@ namespace StarbondMap
             var record = new Encounter(currentMap.Id, key, label, at, fit.Angle, fit.Scale, template, EncounterStage.Registered,
                 target != null && target.Id != key ? target.Id : null);
             if (!PutRecord(record)) return;
-            var watch = new EncounterWatch(record);
-            watch.Loss.Observe(Presence.Present, lastSuccessfulCapture);
-            evidence[key] = watch;
             choosingIcon = false;
-            actionStatus.Text = "已登记。图标在小地图视野内持续消失后会自动隐藏。";
+            actionStatus.Text = "已登记。完成后可在地图上标记已完成。";
             ShowPicks();
         }
 
@@ -1778,72 +1915,66 @@ namespace StarbondMap
         {
             if (!tracking.HasValue || calibrationFrame != null || !frame.Usable)
             {
-                evidence.Clear();
                 ResetMinimapObservations();
                 return;
             }
-            Similarity fit = tracking.Value;
-            bool settled = stable >= StableFrames;
-            Dictionary<string, MinimapMark> seen = settled ? UpdateMinimapPins(frame, fit) : null;
-            if (!settled)
+            if (!storeReady || choosingIcon)
             {
-                previousMinimapMisses.Clear();
-                previousMinimapSightings.Clear();
+                previousChallengeChecks.Clear();
+                encounterSightings.Clear();
+                return;
             }
-            if (!storeReady)
+
+            Similarity fit = tracking.Value;
+            if (stable < StableFrames)
             {
-                evidence.Clear();
+                previousChallengeChecks.Clear();
+                foreach (var watched in encounterSightings.ToArray())
+                    if (!PauseEncounterSighting(watched.Value, fit.Unapply(watched.Value.Location), frame.Tick))
+                        encounterSightings.Remove(watched.Key);
                 return;
             }
             Encounter[] saved = progress.Records(currentMap.Id).ToArray();
-            if (settled && !choosingIcon) CheckChallengeCompletion(frame, fit, saved, seen);
-            else previousChallengeChecks.Clear();
-            foreach (Encounter record in saved)
-                if (settled && !evidence.ContainsKey(record.Key) && !atlas.IsCompleted(record) &&
-                    !IsImported(record) && IconTemplate.InView(fit.Unapply(record.Location)))
-                {
-                    WikiPoint linked = encounterPoints.FirstOrDefault(point => point.Id == (record.WikiPointKey ?? record.Key));
-                    evidence.Add(record.Key, new EncounterWatch(record, linked == null ? null : GetMinimapGlyph(linked.Feature)));
-                }
+            Dictionary<string, MinimapMark> seen = ReadMinimapMarks(frame, fit);
+            CheckChallengeCompletion(frame, fit, saved, seen);
 
-            foreach (EncounterWatch watch in evidence.Values.ToArray())
+            foreach (Encounter record in saved)
             {
-                Encounter record = watch.Record;
+                if (record.Stage != EncounterStage.Registered || record.WikiPointKey != null ||
+                    !record.Key.StartsWith("local-", StringComparison.Ordinal) || record.IsManualOnly ||
+                    atlas.IsCompleted(record) || IsImported(record)) continue;
+
                 PointF pixel = fit.Unapply(record.Location);
-                if (!MiniFrame.Inside(pixel, 67) || atlas.IsCompleted(record))
+                Presence appearance = Math.Abs(fit.Scale / record.Scale - 1) > .075 ? Presence.Unknown :
+                    IconTemplate.Observe(frame, pixel, record.Template, fit.Angle - record.Angle);
+                WikiPoint linked = appearance == Presence.Present ? FindVisibleWikiPoint(frame, fit, pixel) : null;
+                if (linked != null)
                 {
-                    evidence.Remove(record.Key);
+                    encounterSightings.Remove(record.Key);
+                    if (!progress.Records(currentMap.Id).Any(r => (r.WikiPointKey ?? r.Key) == linked.Id))
+                        PutRecord(record.WithWikiPoint(linked.Id));
                     continue;
                 }
-                Presence observed = settled && IconTemplate.InView(pixel) ?
-                    ReadEncounter(frame, fit, pixel, watch) : Presence.Occluded;
-                record = watch.Record;
-                if (observed == Presence.Present && record.WikiPointKey == null && record.Key.StartsWith("local-", StringComparison.Ordinal))
-                {
-                    WikiPoint linked = FindVisibleWikiPoint(frame, fit, pixel);
-                    if (linked != null && !saved.Any(r => r.Key != record.Key && (r.WikiPointKey ?? r.Key) == linked.Id))
-                        watch.Record = record = record.WithWikiPoint(linked.Id);
-                }
-                if (watch.Loss.Observe(observed, frame.Tick) && PutRecord(record.WithStage(EncounterStage.Complete)))
-                {
-                    evidence.Remove(record.Key);
-                    progressStatus.Text = "已自动隐藏「" + record.Label + "」，可撤销。";
-                }
-                else if (!watch.Loss.Seen && observed == Presence.Absent) evidence.Remove(record.Key);
+                if (record.IgnoreChallengeCheck) continue;
+                bool matched = appearance == Presence.Present &&
+                    !encounterPoints.Any(point => Similarity.Distance(point.Location, record.Location) <= fit.Scale * 8);
+                if (ObserveNearbyDisappearance(record.Key, record.Location, IconTemplate.OuterViewRadius, frame, fit,
+                    matched ? record.Template : null, appearance != Presence.Absent) != null &&
+                    SaveAutomaticEncounter(record, "已自动确认「" + record.Label + "」完成。")) encounterSightings.Remove(record.Key);
             }
 
-            if (settled && !choosingIcon) DiscoverEncounters(frame, fit, saved, seen);
+            CheckNearbyEncounterCompletion(frame, fit, seen);
         }
 
-        private Dictionary<string, MinimapMark> UpdateMinimapPins(MiniFrame frame, Similarity fit)
+        private Dictionary<string, MinimapMark> ReadMinimapMarks(MiniFrame frame, Similarity fit)
         {
             var seen = new Dictionary<string, MinimapMark>(StringComparer.Ordinal);
-            var missing = new HashSet<string>(StringComparer.Ordinal);
             var matched = new List<WikiPoint>();
             foreach (WikiPoint point in encounterPoints)
             {
                 PointF expected = fit.Unapply(point.Location);
-                if (!MiniFrame.Inside(expected, MinimapGlyph.VisibleRadius)) continue;
+                int radius = point.Feature == WikiFeature.ExplorationChallenge ? MinimapGlyph.VisibleRadius : EncounterTrackingRadius(point.Feature);
+                if (!MiniFrame.Inside(expected, radius)) continue;
                 MinimapGlyph glyph = GetMinimapGlyph(point.Feature);
                 if (glyph == null) continue;
                 MinimapMark? hit = glyph.FindVisible(frame, expected);
@@ -1852,7 +1983,6 @@ namespace StarbondMap
                     seen[point.Id] = hit.Value;
                     matched.Add(point);
                 }
-                else if (!IsCompleted(point)) missing.Add(point.Id);
             }
 
             var disputed = new HashSet<string>(StringComparer.Ordinal);
@@ -1869,46 +1999,14 @@ namespace StarbondMap
             var visible = new HashSet<string>(matched.Where(point => !IsCompleted(point) && !disputed.Contains(point.Id))
                 .Select(point => point.Id), StringComparer.Ordinal);
             foreach (string key in seen.Keys.Where(key => !visible.Contains(key)).ToArray()) seen.Remove(key);
-            // 视野之外的点位沿用上次显示，只有连续观察才能切换。
-            if (progress.RememberMinimapVisibility(currentMap.Id, missing.Where(previousMinimapMisses.Contains),
-                visible.Where(previousMinimapSightings.Contains)))
-            {
-                atlas.Invalidate();
-                UpdateMapGuide();
-                if (storeReady && !visibilitySave.Enabled) visibilitySave.Start();
-            }
-            previousMinimapMisses = missing;
-            previousMinimapSightings = visible;
             return seen;
-        }
-
-        private void FlushMinimapVisibility()
-        {
-            visibilitySave.Stop();
-            if (!storeReady) return;
-            try
-            {
-                progress.SaveMinimapVisibility();
-                visibilitySave.Interval = VisibilitySaveInterval;
-                if (progressStatus.Text.StartsWith(VisibilitySaveError, StringComparison.Ordinal)) progressStatus.Text = "";
-            }
-            catch (Exception error)
-            {
-                progressStatus.Text = VisibilitySaveError + error.Message;
-                if (!closing && (error is IOException || error is UnauthorizedAccessException))
-                {
-                    visibilitySave.Interval = 5000;
-                    visibilitySave.Start();
-                }
-            }
         }
 
         private void ResetMinimapObservations()
         {
             lastEncounterScan = 0;
             previousChallengeChecks.Clear();
-            previousMinimapMisses.Clear();
-            previousMinimapSightings.Clear();
+            encounterSightings.Clear();
         }
 
         private void RebaseEncounterEvidence(Similarity previous, Similarity aligned)
@@ -1917,38 +2015,7 @@ namespace StarbondMap
             double ratio = previous.Scale / aligned.Scale, turn = previous.Angle - aligned.Angle;
             double horizontal = ratio * Math.Cos(turn) - 1, vertical = ratio * Math.Sin(turn);
             if (shift + MinimapGlyph.VisibleRadius * Math.Sqrt(horizontal * horizontal + vertical * vertical) > 3) ResetMinimapObservations();
-            if (shift > 6)
-            {
-                evidence.Clear();
-                ObserveStability(false, 0);
-                return;
-            }
-            // 同一帧的角色中心几乎不变时，旋转修正仍会移动周围点位。
-            foreach (EncounterWatch watch in evidence.Values.ToArray())
-                if (Similarity.Distance(previous.Unapply(watch.Record.Location), aligned.Unapply(watch.Record.Location)) > 3)
-                    evidence.Remove(watch.Record.Key);
-        }
-
-        private static Presence ReadEncounter(MiniFrame frame, Similarity fit, PointF pixel, EncounterWatch watch)
-        {
-            if (watch.Glyph != null)
-            {
-                PointF? found = watch.Glyph.Find(frame, pixel);
-                if (found.HasValue)
-                {
-                    if (Similarity.Distance(found.Value, pixel) > 5) return Presence.Occluded;
-                    if (Math.Abs(fit.Angle - watch.Record.Angle) > .05 || Math.Abs(fit.Scale / watch.Record.Scale - 1) > .04)
-                    {
-                        byte[] refreshed = IconTemplate.Register(frame, found.Value);
-                        if (refreshed != null) watch.Record = watch.Record.WithObservation(fit, refreshed);
-                    }
-                    return Presence.Present;
-                }
-            }
-            if (Math.Abs(fit.Scale / watch.Record.Scale - 1) > .075) return Presence.Occluded;
-            Presence matched = IconTemplate.Observe(frame, pixel, watch.Record.Template, fit.Angle - watch.Record.Angle);
-            if (matched == Presence.Absent || (matched == Presence.Present && !watch.RequireGlyph)) return matched;
-            return Presence.Occluded;
+            if (shift > 6) ObserveStability(false, 0);
         }
 
         private bool IsCompleted(WikiPoint point)
@@ -1984,8 +2051,8 @@ namespace StarbondMap
                 if (point.Feature != WikiFeature.ExplorationChallenge || IsCompleted(point) || !seen.TryGetValue(point.Id, out mark) ||
                     Similarity.Distance(fit.Unapply(point.Location), mark.Center) > 6 || !ChallengeCompletion.HasCheck(frame, mark) ||
                     HasAmbiguousMarker(frame, fit, point, mark.Center, checkCompletedChallenges: true)) continue;
-                Encounter record = saved.FirstOrDefault(item => (item.WikiPointKey ?? item.Key) == point.Id);
-                if (record != null && record.IgnoreChallengeCheck) continue;
+                if (saved.Any(item => item.IgnoreChallengeCheck && MatchesEncounterPoint(item, point))) continue;
+                Encounter record = saved.FirstOrDefault(item => MatchesEncounterPoint(item, point));
                 checks.Add(point.Id);
                 if (!previousChallengeChecks.Contains(point.Id)) continue;
 
@@ -1995,32 +2062,105 @@ namespace StarbondMap
                     if (template == null) continue;
                     record = new Encounter(currentMap.Id, point.Id, point.ToString(), fit.Apply(mark.Center), fit.Angle, fit.Scale, template, EncounterStage.Complete);
                 }
-                if (PutRecord(record.WithStage(EncounterStage.Complete)))
-                {
-                    evidence.Remove(record.Key);
-                    progressStatus.Text = "已识别完成勾并隐藏「" + record.Label + "」。";
-                }
+                SaveAutomaticEncounter(record, "已识别完成勾并隐藏「" + record.Label + "」。");
             }
             previousChallengeChecks = checks;
         }
 
-        private void DiscoverEncounters(MiniFrame frame, Similarity fit, Encounter[] saved, Dictionary<string, MinimapMark> seen)
+        private void CheckNearbyEncounterCompletion(MiniFrame frame, Similarity fit, Dictionary<string, MinimapMark> seen)
         {
             foreach (WikiPoint point in encounterPoints)
             {
                 PointF expected = fit.Unapply(point.Location);
-                if (!seen.ContainsKey(point.Id) || !IconTemplate.InView(expected) || IsCompleted(point) || evidence.ContainsKey(point.Id) ||
-                    saved.Any(r => (r.WikiPointKey ?? r.Key) == point.Id) || evidence.Values.Any(active => active.Record.WikiPointKey == point.Id)) continue;
-                MinimapGlyph glyph = GetMinimapGlyph(point.Feature);
-                PointF? hit = glyph.Find(frame, expected);
-                if (!hit.HasValue || HasAmbiguousMarker(frame, fit, point, hit.Value)) continue;
-                byte[] template = IconTemplate.Register(frame, hit.Value);
-                if (template == null) continue;
-                var record = new Encounter(currentMap.Id, point.Id, point.ToString(), fit.Apply(hit.Value), fit.Angle, fit.Scale, template, EncounterStage.Registered);
-                var watch = new EncounterWatch(record, glyph, true);
-                watch.Loss.Observe(Presence.Present, frame.Tick);
-                evidence.Add(point.Id, watch);
+                int radius = EncounterTrackingRadius(point.Feature);
+                if (!MiniFrame.Inside(expected, radius) || IsCompleted(point))
+                {
+                    encounterSightings.Remove(point.Id);
+                    continue;
+                }
+
+                MinimapMark mark;
+                bool matched = seen.TryGetValue(point.Id, out mark);
+                byte[] template = null;
+                if (matched && IconTemplate.InView(mark.Center) &&
+                    Similarity.Distance(expected, mark.Center) <= 5 &&
+                    !HasAmbiguousMarker(frame, fit, point, mark.Center, checkCompletedChallenges: true))
+                    template = IconTemplate.Register(frame, mark.Center);
+                EncounterSighting watch = ObserveNearbyDisappearance(point.Id, point.Location, radius, frame, fit, template, matched);
+                if (watch == null) continue;
+
+                Encounter[] records = progress.Records(currentMap.Id).ToArray();
+                Encounter[] matching = records.Where(item => MatchesEncounterPoint(item, point)).ToArray();
+                if (matching.Length <= 1 && !matching.Any(item => item.IgnoreChallengeCheck))
+                {
+                    Encounter record = matching.FirstOrDefault() ?? new Encounter(currentMap.Id, point.Id, point.ToString(),
+                        point.Location, watch.Fit.Angle, watch.Fit.Scale, watch.Template, EncounterStage.Registered);
+                    string[] savedKeys = RecoveryKeys(record, null);
+                    bool keyOccupied = records.Any(item => item.Key == record.Key && !MatchesEncounterPoint(item, point));
+                    bool sharedKey = points != null && points.Any(other => other.Id != point.Id &&
+                        (savedKeys.Contains(other.Id) || other.Keys.Any(savedKeys.Contains)));
+                    if (!keyOccupied && !sharedKey && !SaveAutomaticEncounter(record, "已自动确认「" + record.Label + "」完成。")) continue;
+                }
+                encounterSightings.Remove(point.Id);
             }
+        }
+
+        private static int EncounterTrackingRadius(WikiFeature feature)
+        {
+            return feature == WikiFeature.Astraxiom ? AstraxiomEncounterRadius : IconTemplate.OuterViewRadius;
+        }
+
+        private EncounterSighting ObserveNearbyDisappearance(string key, PointF location, int radius, MiniFrame frame, Similarity fit,
+            byte[] template, bool obscured)
+        {
+            PointF expected = fit.Unapply(location);
+            EncounterSighting watch;
+            encounterSightings.TryGetValue(key, out watch);
+            if (!MiniFrame.Inside(expected, radius))
+            {
+                encounterSightings.Remove(key);
+                return null;
+            }
+            if (template != null && IconTemplate.InView(expected))
+            {
+                if (watch == null) encounterSightings[key] = watch = new EncounterSighting(location, radius);
+                watch.Template = template;
+                watch.Fit = fit;
+                watch.Expected = expected;
+                watch.PassedPlayer = false;
+                watch.Loss.Observe(Presence.Present, frame.Tick);
+                return null;
+            }
+            if (watch == null) return null;
+            if (!IconTemplate.InView(expected))
+            {
+                PauseEncounterSighting(watch, expected, frame.Tick);
+                return null;
+            }
+            if (watch.PassedPlayer)
+            {
+                watch.Expected = expected;
+                watch.PassedPlayer = false;
+            }
+            if (Similarity.Distance(watch.Expected, expected) > 5 || Math.Abs(fit.Scale / watch.Fit.Scale - 1) > .075)
+            {
+                encounterSightings.Remove(key);
+                return null;
+            }
+            Presence appearance = obscured ? Presence.Occluded :
+                IconTemplate.Observe(frame, expected, watch.Template, fit.Angle - watch.Fit.Angle);
+            if (appearance != Presence.Absent) appearance = Presence.Occluded;
+            bool disappeared = watch.Loss.Observe(appearance, frame.Tick);
+            if (!watch.Loss.Seen && appearance == Presence.Absent) encounterSightings.Remove(key);
+            return disappeared ? watch : null;
+        }
+
+        private static bool PauseEncounterSighting(EncounterSighting watch, PointF expected, long tick)
+        {
+            if (!MiniFrame.Inside(expected, watch.Radius)) return false;
+            watch.Loss.Observe(Presence.Occluded, tick);
+            watch.PassedPlayer |= watch.Loss.Seen && MiniFrame.Inside(expected, IconTemplate.InnerViewRadius);
+            return watch.Loss.Seen;
         }
 
         private bool HasAmbiguousMarker(MiniFrame frame, Similarity fit, WikiPoint point, PointF hit, bool checkCompletedChallenges = false)
@@ -2045,106 +2185,181 @@ namespace StarbondMap
             return alternate != null && alternate.Find(frame, pixel, 3).HasValue;
         }
 
-        private bool IsImported(Encounter record)
+        private bool IsImported(Encounter record, WikiPoint knownPoint = null)
         {
             string pointKey = record.WikiPointKey ?? record.Key;
             if (progress.Imported(record.MapId, pointKey) || (!record.IsManualCompletion && progress.Imported(record.MapId, record.Key))) return true;
-            WikiPoint wiki = points == null ? null : points.FirstOrDefault(p => p.Id == pointKey);
+            WikiPoint wiki = knownPoint ?? (currentMap == null || currentMap.Id != record.MapId || points == null ?
+                null : points.FirstOrDefault(p => MatchesEncounterPoint(record, p)));
             return wiki != null && wiki.Keys.Any(key => progress.Imported(record.MapId, key));
         }
 
-        private bool PutRecord(Encounter record, IEnumerable<string> reveal = null)
+        private static bool MatchesEncounterPoint(Encounter record, WikiPoint point)
         {
-            try { progress.Put(record, reveal); }
+            string key = record.WikiPointKey ?? record.Key;
+            return point.Id == key || point.Keys.Contains(key);
+        }
+
+        private static string[] RecoveryKeys(Encounter record, WikiPoint point)
+        {
+            var keys = new[] { record.Key, record.WikiPointKey };
+            if (point != null) return keys.Concat(new[] { point.Id }).Concat(point.Keys)
+                .Where(key => key != null).Distinct(StringComparer.Ordinal).ToArray();
+            return keys.Where(key => key != null).Distinct(StringComparer.Ordinal).ToArray();
+        }
+
+        private bool RestoreSavedAutomaticEncounter(Encounter record, WikiPoint point)
+        {
+            if (!storeReady || currentMap == null || currentMap.Id != record.MapId) return false;
+            string[] keys = RecoveryKeys(record, point);
+            try
+            {
+                if (!progress.RestoreAutomaticCompletion(record, keys, point == null ? null : point.Id))
+                {
+                    progressStatus.Text = "这条记录已变更或已有其他完成记录。";
+                    return false;
+                }
+            }
+            catch (Exception error)
+            {
+                progressStatus.Text = "恢复失败。" + error.Message;
+                return false;
+            }
+            previousChallengeChecks.ExceptWith(keys);
+            foreach (string key in keys) encounterSightings.Remove(key);
+            if (ReferenceEquals(lastAutomaticCompletion, record))
+            {
+                lastAutomaticCompletion = null;
+                lastAutomaticReveal = null;
+                undoAutomatic.Visible = false;
+            }
+            RefreshEncounterProgress();
+            if (loaded && section == Section.Encounter) ShowLayout(dockedGameBounds);
+            progressStatus.Text = "已恢复为未完成 · " + record.Label;
+            return true;
+        }
+
+        private bool PutRecord(Encounter record)
+        {
+            try { progress.Put(record); }
             catch (Exception error) { progressStatus.Text = "本机进度写入失败。" + error.Message; return false; }
-            RefreshRecords(record.Key);
+            RefreshEncounterProgress();
+            return true;
+        }
+
+        private bool SaveAutomaticEncounter(Encounter record, string message)
+        {
+            Encounter completed = record.WithStage(EncounterStage.Complete);
+            if (!PutRecord(completed)) return false;
+            string[] keys = record.WikiPointKey == null ? new[] { record.Key } : new[] { record.Key, record.WikiPointKey };
+            lastAutomaticReveal = keys.Concat(encounterPoints.Where(p => keys.Contains(p.Id) || p.Keys.Any(keys.Contains)).Select(p => p.Id))
+                .Distinct(StringComparer.Ordinal).ToArray();
+            bool first = lastAutomaticCompletion == null;
+            lastAutomaticCompletion = completed;
+            undoAutomatic.Visible = true;
+            undoAutomatic.AccessibleDescription = "撤销自动识别 " + completed.Label;
+            if (first && loaded && section == Section.Encounter) ShowLayout(dockedGameBounds);
+            progressStatus.Text = message;
             return true;
         }
 
         private void CompleteMapEncounter()
         {
-            if (!storeReady) return;
-            WikiPoint point = SelectedWikiEncounter();
-            Encounter record = SelectedLocalEncounter();
+            if (!CanCompleteEncounterPoint) return;
+            bool returnFocus = completeOnMap.Focused;
+            if (CompleteEncounter(SelectedWikiEncounter(), SelectedLocalEncounter(), true) && returnFocus) atlas.Focus();
+        }
+
+        private bool CompleteEncounter(WikiPoint point, Encounter record, bool mapAction)
+        {
+            if (!storeReady || currentMap == null) return false;
             if (point != null)
             {
                 record = atlas.Encounters.FirstOrDefault(item => item.Key == point.Id);
                 if (record != null && record.WikiPointKey != null && record.WikiPointKey != point.Id)
                 {
-                    mapCompletionError = "点位关联有冲突";
-                    UpdateMapTarget();
-                    ShowMapCompletionStatus("该点的本机记录关联不一致，未修改进度。");
-                    return;
+                    ShowManualCompletionError(mapAction, "点位关联有冲突", "该点的本机记录关联不一致，未修改进度。");
+                    return false;
                 }
                 record = record ?? atlas.Encounters.FirstOrDefault(item => item.WikiPointKey == point.Id);
                 if (record == null)
                     record = new Encounter(currentMap.Id, point.Id, point.ToString(), point.Location, 0, 1, null, EncounterStage.Complete);
             }
-            if (record == null) return;
+            if (record == null) return false;
             Encounter completed = record.CompleteManually();
-            bool returnFocus = completeOnMap.Focused;
             try { progress.Put(completed); }
             catch (Exception error)
             {
-                mapCompletionError = "保存失败，可重试";
-                UpdateMapTarget();
-                ShowMapCompletionStatus("本机进度写入失败。" + error.Message);
-                return;
+                ShowManualCompletionError(mapAction, "保存失败，可重试", "本机进度写入失败。" + error.Message);
+                return false;
             }
             string pointKey = point == null ? record.Key : point.Id;
-            ClearEncounterObservations(record.Key, new[] { pointKey });
-            RefreshRecords(record.Key);
-            if (returnFocus) atlas.Focus();
-            ShowMapCompletionStatus("已手动标记完成 · " + (point == null ? record.Label : point.Name));
+            lastManualCompletion = completed;
+            lastManualWikiPoint = point ?? encounterPoints.FirstOrDefault(candidate => candidate.Id == (record.WikiPointKey ?? record.Key));
+            previousChallengeChecks.Remove(pointKey);
+            encounterSightings.Remove(pointKey);
+            RefreshEncounterProgress();
+            progressStatus.Text = "";
+            return true;
         }
 
-        private void ShowMapCompletionStatus(string message)
+        private void ShowManualCompletionError(bool mapAction, string caption, string message)
         {
+            if (mapAction)
+            {
+                mapCompletionError = caption;
+                UpdateMapTarget();
+            }
             progressStatus.Text = message;
-            if (section == Section.Map) mapSelection.Text = message;
-            if (section == Section.Locate) actionStatus.Text = message;
         }
 
-        private void ClearEncounterObservations(string recordKey, string[] keys)
+        private void UndoLastEncounterCompletion()
         {
-            EncounterWatch live;
-            if (evidence.TryGetValue(recordKey, out live) && live.Record.WikiPointKey != null)
-                keys = keys.Concat(new[] { live.Record.WikiPointKey }).ToArray();
-            previousChallengeChecks.ExceptWith(keys);
-            previousMinimapMisses.ExceptWith(keys);
-            previousMinimapSightings.ExceptWith(keys);
-            foreach (EncounterWatch watch in evidence.Values.Where(watch =>
-                watch.Record.Key == recordKey || keys.Contains(watch.Record.WikiPointKey ?? watch.Record.Key)).ToArray())
-                evidence.Remove(watch.Record.Key);
+            Encounter record = lastManualCompletion;
+            if (record == null || !RestoreEncounterCompletion(record, new[] { record.WikiPointKey ?? record.Key })) return;
+            bool wikiCompleted = IsImported(record, lastManualWikiPoint);
+            string name = lastManualWikiPoint == null ? record.Label : lastManualWikiPoint.Name;
+            lastManualCompletion = null;
+            lastManualWikiPoint = null;
+            RefreshEncounterProgress();
+            progressStatus.Text = "已撤销手动标记 · " + name + (wikiCompleted ? "（Wiki 导入仍有效）" : "");
         }
 
-        private void ChangeRecord(bool complete)
+        private void UndoLastAutomaticEncounter()
         {
-            var choice = records.SelectedItem as EncounterItem;
-            if (choice == null || !storeReady || (complete && (choice.Record.Stage != EncounterStage.Pending || IsImported(choice.Record))) ||
-                (!complete && choice.Record.Stage == EncounterStage.Registered)) return;
-            Encounter record = choice.Record;
-            string[] reveal = null;
-            if (!complete && record.Stage == EncounterStage.Complete)
+            Encounter record = lastAutomaticCompletion;
+            if (record == null || !RestoreEncounterCompletion(record, lastAutomaticReveal)) return;
+            lastAutomaticCompletion = null;
+            lastAutomaticReveal = null;
+            undoAutomatic.Visible = false;
+            RefreshEncounterProgress();
+            if (loaded && section == Section.Encounter) ShowLayout(dockedGameBounds);
+            progressStatus.Text = "已撤销自动识别 · " + record.Label;
+        }
+
+        private bool RestoreEncounterCompletion(Encounter record, string[] reveal)
+        {
+            if (!storeReady) return false;
+            try
             {
-                if (record.IsManualCompletion) reveal = new[] { record.WikiPointKey ?? record.Key };
-                else
+                if (record.IsManualOnly)
                 {
-                    string[] keys = record.WikiPointKey == null ? new[] { record.Key } : new[] { record.Key, record.WikiPointKey };
-                    reveal = keys.Concat(encounterPoints.Where(p => keys.Contains(p.Id) || p.Keys.Any(keys.Contains)).Select(p => p.Id))
-                        .Distinct(StringComparer.Ordinal).ToArray();
+                    if (!progress.RemoveManualCompletion(record, reveal))
+                        throw new InvalidOperationException("找不到这次手动标记。");
                 }
+                else progress.Put(record.UndoCompletion(), reveal);
             }
-            if (!complete && record.IsManualOnly)
+            catch (Exception error)
             {
-                try { if (!progress.RemoveManualCompletion(record, reveal)) return; }
-                catch (Exception error) { progressStatus.Text = "撤销失败。" + error.Message; return; }
-                RefreshRecords();
+                progressStatus.Text = "撤销失败。" + error.Message;
+                return false;
             }
-            else if (!PutRecord(complete ? record.WithStage(EncounterStage.Complete) : record.UndoCompletion(), reveal)) return;
-            ClearEncounterObservations(record.Key, reveal ?? new[] { record.WikiPointKey ?? record.Key });
-            progressStatus.Text = complete ? "已保存完成记录。" :
-                IsImported(record) ? "已撤销本机记录，导入的 Wiki 完成记录仍有效。" : "已撤销本机完成状态。";
+            if (currentMap != null && currentMap.Id == record.MapId)
+            {
+                previousChallengeChecks.ExceptWith(reveal);
+                foreach (string key in reveal) encounterSightings.Remove(key);
+            }
+            return true;
         }
 
         private void Import()
@@ -2156,18 +2371,15 @@ namespace StarbondMap
                 try
                 {
                     int count = progress.Import(chooser.FileName);
-                    evidence.Clear();
-                    RefreshRecords();
+                    RefreshEncounterProgress();
                     progressStatus.Text = count == 0 ? "备份中的完成键已导入。" : "已合并 " + count + " 个 Wiki 完成键。";
                 }
                 catch (Exception error) { progressStatus.Text = "导入失败。" + error.Message; }
             }
         }
 
-        private void RefreshRecords(string selectedKey = null)
+        private void RefreshEncounterProgress()
         {
-            var selected = records.SelectedItem as EncounterItem;
-            if (selectedKey == null && selected != null) selectedKey = selected.Record.Key;
             atlas.Encounters = currentMap == null ? new Encounter[0] : progress.Records(currentMap.Id).ToArray();
             atlas.Completed = currentMap == null ? new HashSet<string>(StringComparer.Ordinal) : progress.Completed(currentMap.Id, includeManual: false);
             atlas.ManuallyCompleted = new HashSet<string>(atlas.Encounters.Where(record => record.IsManualCompletion)
@@ -2188,31 +2400,7 @@ namespace StarbondMap
                 mapSelection.Text = "";
             }
             UpdateMapGuide();
-            RefreshEncounterRecordList(selectedKey);
             atlas.Invalidate();
-        }
-
-        private void RefreshEncounterRecordList(string selectedKey = null)
-        {
-            var selected = records.SelectedItem as EncounterItem;
-            string previousKey = selected == null ? null : selected.Record.Key;
-            int preferred = -1, previous = -1;
-            records.BeginUpdate();
-            try
-            {
-                records.Items.Clear();
-                foreach (Encounter record in atlas.Encounters.Where(EncounterRecordInArea)
-                    .OrderBy(e => e.Stage == EncounterStage.Pending ? 0 : e.Stage == EncounterStage.Registered ? 1 : 2))
-                {
-                    int index = records.Items.Add(new EncounterItem(record, IsImported(record)));
-                    if (record.Key == selectedKey) preferred = index;
-                    if (record.Key == previousKey) previous = index;
-                }
-                records.SelectedIndex = preferred >= 0 ? preferred : previous;
-            }
-            finally { records.EndUpdate(); }
-            UpdateEncounterHint();
-            EnableActions();
         }
 
         private void ShowState()
@@ -2244,9 +2432,6 @@ namespace StarbondMap
             register.Enabled = choosingIcon || (storeReady && ready && stable >= StableFrames && tracking.HasValue && calibrationFrame == null);
             register.Text = choosingIcon ? "取消登记" : "登记奇遇";
             importedButton.Enabled = storeReady;
-            var record = records.SelectedItem as EncounterItem;
-            confirm.Enabled = storeReady && record != null && record.Record.Stage == EncounterStage.Pending && !IsImported(record.Record);
-            undo.Enabled = storeReady && record != null && record.Record.Stage != EncounterStage.Registered;
             UpdateMapTarget();
         }
 
@@ -2273,14 +2458,15 @@ namespace StarbondMap
         {
             if (closing) return;
             closing = true;
+            ReleaseEncounterHotkey();
+            StopWatchingEncounterHotkeyForeground();
             StopAccountAction();
-            FlushMinimapVisibility();
-            visibilitySave.Dispose();
             captures.Reset();
             pulse.Stop();
             pulse.Dispose();
             windowPulse.Stop();
             windowPulse.Dispose();
+            liveRewardTimer.Dispose();
             Cancel(ref search);
             Cancel(ref mapLoad);
             Cancel(ref catalogLoad);
@@ -2288,6 +2474,7 @@ namespace StarbondMap
             if (game != null) game.Restore();
             if (raster != null) raster.Dispose();
             ReleaseChipoArtwork();
+            SetEncounterImage(null);
         }
     }
 }

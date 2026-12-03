@@ -16,6 +16,11 @@ namespace StarbondMap
         internal double Scale { get { return Math.Sqrt(A * A + B * B); } }
         internal double Angle { get { return Math.Atan2(B, A); } }
 
+        internal double? MapHeading(double? heading)
+        {
+            return heading.HasValue ? Math.IEEERemainder(heading.Value + Angle, 2 * Math.PI) : (double?)null;
+        }
+
         internal PointF Apply(PointF point)
         {
             return new PointF((float)(A * point.X - B * point.Y + X), (float)(B * point.X + A * point.Y + Y));
@@ -101,14 +106,16 @@ namespace StarbondMap
         internal static readonly PointF Center = new PointF(92.5f, 92.5f);
         internal readonly byte[] Bgr, Gray, IconBrightness;
         internal readonly long Tick;
+        internal readonly int CaptureGeometry;
         internal readonly ulong ImageHash, MiniHash;
         internal readonly bool Usable, LoadingScreen;
         internal readonly double? PlayerHeading;
 
-        internal MiniFrame(byte[] bgr, long tick, bool loadingScreen = false)
+        internal MiniFrame(byte[] bgr, long tick, bool loadingScreen = false, int captureGeometry = 0)
         {
             Bgr = bgr;
             Tick = tick;
+            CaptureGeometry = captureGeometry;
             LoadingScreen = loadingScreen;
             Gray = Pixels.Gray(bgr);
             IconBrightness = new byte[Gray.Length];
@@ -120,25 +127,34 @@ namespace StarbondMap
                 imageHash = Pixels.Hash(imageHash, (uint)(blue | green << 8 | red << 16));
             }
             ImageHash = imageHash;
+            ulong terrainHash;
+            Usable = HasTerrain(Gray, Size, out terrainHash) && !LoadingScreen;
+            MiniHash = terrainHash;
+            PlayerHeading = Usable ? PlayerGlyph.Measure(Bgr) : null;
+        }
+
+        internal static bool HasTerrain(byte[] gray, int size, out ulong hash)
+        {
             int count = 0, sum = 0, square = 0, gradients = 0;
-            ulong hash = 14695981039346656037UL;
-            for (int y = 24; y < Size - 24; y += 2)
-                for (int x = 24; x < Size - 24; x += 2)
+            hash = 14695981039346656037UL;
+            int border = (size - Size) / 2 + 24;
+            double center = (size - 1) / 2.0;
+            for (int y = border; y < size - border; y += 2)
+                for (int x = border; x < size - border; x += 2)
                 {
-                    double radius = Similarity.Distance(new PointF(x, y), Center);
-                    if (radius < 18 || radius > 69) continue;
-                    int index = y * Size + x;
-                    int value = Gray[index];
-                    hash = Pixels.Hash(hash, (uint)(Gray[index] | Gray[index + 1] << 8 | Gray[index + Size] << 16));
+                    double dx = x - center, dy = y - center;
+                    double radiusSquared = dx * dx + dy * dy;
+                    if (radiusSquared < 18 * 18 || radiusSquared > 69 * 69) continue;
+                    int index = y * size + x;
+                    int value = gray[index];
+                    hash = Pixels.Hash(hash, (uint)(gray[index] | gray[index + 1] << 8 | gray[index + size] << 16));
                     count++;
                     sum += value;
                     square += value * value;
-                    gradients += Math.Abs(value - Gray[index + 2]) + Math.Abs(value - Gray[index + Size * 2]);
+                    gradients += Math.Abs(value - gray[index + 2]) + Math.Abs(value - gray[index + size * 2]);
                 }
-            MiniHash = hash;
             double mean = (double)sum / count;
-            Usable = !LoadingScreen && mean > 9 && mean < 247 && (double)square / count - mean * mean > 95 && gradients > count * 5;
-            PlayerHeading = Usable ? PlayerGlyph.Measure(Bgr) : null;
+            return mean > 9 && mean < 247 && (double)square / count - mean * mean > 95 && gradients > count * 5;
         }
 
         internal static bool Inside(PointF p, double radius) { return Similarity.Distance(p, Center) < radius; }
@@ -171,7 +187,7 @@ namespace StarbondMap
                     if (dx * dx + dy * dy > radius * radius) continue;
                     int i = ((top + y) * MiniFrame.Size + left + x) * 3;
                     int b = bgr[i], g = bgr[i + 1], r = bgr[i + 2];
-                    gold[y * side + x] = r >= 185 && g >= 125 && r - g >= 7 && g - b >= 31 && r - b >= 56;
+                    gold[y * side + x] = r >= 185 && g >= 125 && r - g >= 7 && g - b >= 31 && r - b >= 50;
                 }
 
             var pixels = new int[side * side];
@@ -203,20 +219,46 @@ namespace StarbondMap
                 }
                 int width = maxX - minX + 1, height = maxY - minY + 1;
                 double meanX = sumX / count, meanY = sumY / count;
-                double bias = Math.Sqrt(meanX * meanX + meanY * meanY);
                 if (count <= bestCount || count < 25 || count > 115 || nearest > 10 ||
-                    Math.Min(width, height) < 5 || Math.Max(width, height) > 22 || bias < 1.25 || bias > 7) continue;
+                    Math.Min(width, height) < 5 || Math.Max(width, height) > 22) continue;
 
-                // 金色填充偏向箭尖。顺着该侧找到最远端，避免用地形移动猜测人物朝向。
-                double front = double.NegativeInfinity, tipX = 0, tipY = 0;
+                // 用金色连通块的长轴估计角度。只有投影两端能分出尖尾时才报告朝向。
+                double xx = 0, xy = 0, yy = 0;
+                for (int i = 0; i < count; i++)
+                {
+                    double dx = pixels[i] % side - cx - meanX, dy = pixels[i] / side - cy - meanY;
+                    xx += dx * dx; xy += dx * dy; yy += dy * dy;
+                }
+                double spread = Math.Sqrt((xx - yy) * (xx - yy) + 4 * xy * xy);
+                if (xx + yy + spread < 1.22 * (xx + yy - spread)) continue;
+                double angle = .5 * Math.Atan2(2 * xy, xx - yy);
+                double axisX = Math.Cos(angle), axisY = Math.Sin(angle);
+                double front = 0, back = 0;
+                double leftEdge = 0, rightEdge = 0;
+                for (int i = 0; i < count; i++)
+                {
+                    double dx = pixels[i] % side - cx - meanX, dy = pixels[i] / side - cy - meanY;
+                    double projection = dx * axisX + dy * axisY;
+                    front = Math.Max(front, projection);
+                    back = Math.Max(back, -projection);
+                    double lateral = dy * axisX - dx * axisY;
+                    leftEdge = Math.Min(leftEdge, lateral);
+                    rightEdge = Math.Max(rightEdge, lateral);
+                }
+                if (Math.Abs(front - back) < .75 || Math.Max(front, back) < 5) continue;
+                // 排除接近实心矩形的图块，边缘一个毛刺便能让它的长轴失去对称性。
+                if (count > .80 * (front + back + 1) * (rightEdge - leftEdge + 1)) continue;
+                double sideOfTip = front >= back ? 1 : -1;
+                double tipThreshold = Math.Max(front, back) - 1.05;
+                double tipX = 0, tipY = 0;
                 for (int i = 0; i < count; i++)
                 {
                     double dx = pixels[i] % side - cx, dy = pixels[i] / side - cy;
-                    double projection = (dx * meanX + dy * meanY) / bias;
-                    if (projection <= front) continue;
-                    front = projection; tipX = dx; tipY = dy;
+                    if (sideOfTip * ((dx - meanX) * axisX + (dy - meanY) * axisY) < tipThreshold) continue;
+                    tipX += dx;
+                    tipY += dy;
                 }
-                if (front < 5) continue;
+                // 主轴只用于确定尖尾。最终方向取圆心到箭尖，保留游戏图标自身的不对称。
                 bestCount = count;
                 result = Math.Atan2(tipY, tipX);
             }
@@ -799,32 +841,33 @@ namespace StarbondMap
 
     internal sealed class Disappearance
     {
-        private readonly int requiredSightings;
-        private bool seen;
-        private int sightings, count;
+        private int sightings, missing;
         private long firstMissing, lastFrame;
+        internal bool Seen { get; private set; }
 
-        internal Disappearance(int requiredSightings = 1) { this.requiredSightings = requiredSightings; }
-        internal bool Seen { get { return seen; } }
-
-        private void Reset() { seen = false; sightings = count = 0; lastFrame = 0; }
-
-        internal bool Observe(Presence observed, long milliseconds)
+        internal bool Observe(Presence presence, long tick)
         {
-            if (observed == Presence.Unknown) { Reset(); return false; }
-            if (lastFrame != 0 && (milliseconds <= lastFrame || milliseconds - lastFrame > 1000)) Reset();
-            lastFrame = milliseconds;
-            if (observed == Presence.Present)
+            if (lastFrame != 0 && (tick <= lastFrame || tick - lastFrame > 1000))
             {
-                if (!seen && ++sightings >= requiredSightings) seen = true;
-                count = 0;
+                Seen = false;
+                sightings = missing = 0;
+            }
+            lastFrame = tick;
+            if (presence == Presence.Present)
+            {
+                Seen = Seen || ++sightings >= 3;
+                missing = 0;
                 return false;
             }
             sightings = 0;
-            if (observed == Presence.Occluded) { count = 0; return false; }
-            if (!seen) return false;
-            if (count++ == 0) firstMissing = milliseconds;
-            return count >= 5 && milliseconds - firstMissing >= 2000;
+            if (presence != Presence.Absent)
+            {
+                missing = 0;
+                return false;
+            }
+            if (!Seen) return false;
+            if (missing++ == 0) firstMissing = tick;
+            return missing >= 5 && tick - firstMissing >= 2000;
         }
     }
 

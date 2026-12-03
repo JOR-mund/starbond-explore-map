@@ -534,7 +534,7 @@ namespace StarbondMap
             return engineType.GetMethod("TryCreateFromLanguage").Invoke(null, new[] { Activator.CreateInstance(language, "zh-Hans") });
         }
 
-        private static T Recognize<T>(Bitmap screenshot, Func<IEnumerable, T> readLines)
+        private static T Recognize<T>(Bitmap screenshot, Func<IEnumerable, T> readLines, bool fastBitmap = false)
         {
             // 延迟加载系统识别组件，使一次识别失败也能继续使用地图。
             Type engineType = WinRt("Windows.Media.Ocr.OcrEngine", "Windows.Media");
@@ -551,7 +551,7 @@ namespace StarbondMap
             if (engine == null) throw new NotSupportedException("简体中文识别尚未就绪。重新点击读取或扫描可以安装组件。");
             using (var png = new MemoryStream())
             {
-                screenshot.Save(png, ImageFormat.Png);
+                screenshot.Save(png, fastBitmap ? ImageFormat.Bmp : ImageFormat.Png);
                 png.Position = 0;
                 using (var randomAccess = (IDisposable)streams.GetMethod("AsRandomAccessStream").Invoke(null, new object[] { png }))
                 {

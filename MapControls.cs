@@ -140,11 +140,11 @@ namespace StarbondMap
         internal Func<Image> Artwork { get; set; }
         internal string CountText { get; private set; }
 
-        internal EncounterFilterTile(string name, WikiFeature kind)
+        internal EncounterFilterTile(string name, WikiFeature kind, bool enabledByDefault = true)
         {
             Text = name;
             Tag = kind;
-            Checked = true;
+            Checked = enabledByDefault;
             Cursor = Cursors.Hand;
             Font = Theme.StrongFont;
             AccessibleName = name;
@@ -168,12 +168,16 @@ namespace StarbondMap
             Theme.PaintCard(graphics, ClientRectangle, Checked ? Theme.PaleTeal : Theme.Cream, Checked ? Theme.Teal : Theme.Line,
                 Checked ? 2 : 1);
             Image artwork = Artwork == null ? null : Artwork();
+            WikiFeature kind = (WikiFeature)Tag;
+            bool reference = kind == WikiFeature.Reading || kind == WikiFeature.FixedChest;
             int textLeft = 8;
-            if (artwork != null && Width >= 129)
+            if ((artwork != null || reference) && Width >= 129)
             {
                 var icon = new Rectangle(8, (Height - 33) / 2, 33, 33);
                 Theme.PaintCard(graphics, icon, Theme.Teal, Theme.Teal);
-                Theme.DrawArtwork(graphics, artwork, new Rectangle(Point.Empty, artwork.Size), Rectangle.Inflate(icon, -4, -4));
+                if (reference) AtlasView.PaintReferenceGlyph(graphics, kind,
+                    new PointF(icon.Left + icon.Width / 2f, icon.Top + icon.Height / 2f), 28);
+                else Theme.DrawArtwork(graphics, artwork, new Rectangle(Point.Empty, artwork.Size), Rectangle.Inflate(icon, -4, -4));
                 textLeft = icon.Right + 6;
             }
             var check = new Rectangle(Width - 24, (Height - 15) / 2, 15, 15);
@@ -196,10 +200,12 @@ namespace StarbondMap
         private readonly Image portraits;
         private readonly Rectangle portrait;
         private readonly Color badgeColor, badgeInk;
+        internal string ProgressDetails { get; set; }
 
-        internal ChipoCard(ChipoSpecies species, string progress, Color badgeColor, Color badgeInk, Image portraits, Rectangle portrait)
+        internal ChipoCard(ChipoSpecies species, string progress, Color badgeColor, Color badgeInk, Image portraits, Rectangle portrait,
+            bool favorite = false)
         {
-            name = species.Number + "  " + species.Name;
+            name = (favorite ? "★ " : "") + species.Number + "  " + species.Name;
             this.progress = progress;
             this.portraits = portraits;
             this.portrait = portrait;
@@ -207,7 +213,7 @@ namespace StarbondMap
             this.badgeInk = badgeInk;
             Text = name;
             Tag = species;
-            AccessibleName = species.Label + " " + progress.Replace('\n', ' ');
+            AccessibleName = (favorite ? "已收藏 " : "") + species.Label + " " + progress.Replace('\n', ' ');
             BackColor = Theme.Cream;
             ForeColor = Theme.Ink;
             FlatStyle = FlatStyle.Flat;
@@ -272,16 +278,34 @@ namespace StarbondMap
 
     internal sealed class AtlasView : Control
     {
-        private sealed class TileEntry
+        private const int MotionDuration = 110;
+        private const int TileAttemptLimit = 3;
+        internal sealed class TileEntry
         {
             internal Bitmap Image;
             internal long Used, RetryAfter;
-            internal bool Loading;
+            internal int Attempts;
+            internal bool Loading, PermanentFailure;
+
+            internal bool CanRetry { get { return !PermanentFailure && Attempts < TileAttemptLimit; } }
+
+            internal void ReenterViewport()
+            {
+                if (Image != null || PermanentFailure) return;
+                Attempts = Loading ? 1 : 0;
+                RetryAfter = 0;
+            }
+
+            internal void RecordFailure(bool transient, long now)
+            {
+                PermanentFailure = !transient;
+                RetryAfter = CanRetry ? now + 6500L * Attempts : 0;
+            }
         }
 
         private readonly Dictionary<Tile, TileEntry> tiles = new Dictionary<Tile, TileEntry>();
         private readonly System.Windows.Forms.Timer retryTiles = new System.Windows.Forms.Timer();
-        private readonly System.Windows.Forms.Timer playerMotion = new System.Windows.Forms.Timer { Interval = 32 };
+        private readonly System.Windows.Forms.Timer playerMotion = new System.Windows.Forms.Timer { Interval = 16 };
         private readonly Dictionary<WikiFeature, Bitmap> featureIcons = new Dictionary<WikiFeature, Bitmap>();
         private readonly CancellationTokenSource iconLoad = new CancellationTokenSource();
         private bool iconsRequested;
@@ -300,10 +324,11 @@ namespace StarbondMap
         private Point dragStart;
         private PointF startCenter;
         private bool dragging, didDrag, needsZoom = true;
-        private double? playerHeading;
+        private double? playerHeading, displayedHeading;
         private PointF? displayedPlayer;
         private PointF motionOrigin;
-        private long motionStarted;
+        private double headingOrigin;
+        private long motionStarted, headingStarted;
         private WikiPoint anchorMarker;
         private PointF anchorMarkerPosition;
         private WikiPoint[] guideMarkers = new WikiPoint[0];
@@ -314,26 +339,39 @@ namespace StarbondMap
         private Rectangle guidePortrait;
         private bool HasGuidePortrait { get { return guidePortraits != null && !guidePortrait.IsEmpty; } }
         private bool guideHabitat;
-        private HashSet<string> hiddenByMinimap = new HashSet<string>(StringComparer.Ordinal);
         private ExplorationArea highlightedArea;
         private bool restrictEncounterArea;
         private int? visibleEncounterKinds;
-        private bool encounterBadges, showTemporarilyHiddenEncounters;
+        private bool encounterBadges;
+        private RectangleF markerCacheBounds;
+        private WikiPoint[] markerCacheSource, markerCache;
 
         internal PointF? Player { get; set; }
-        // 弧度，向右为 0，向下为 π/2，空值朝上。
+        // 弧度，向右为 0，向下为 π/2，空值表示朝向未知。
         internal double? PlayerHeading
         {
             get { return playerHeading; }
-            set
+            set { SetPlayerHeading(value, false); }
+        }
+
+        internal void SetPlayerHeading(double? heading, bool animate)
+        {
+            if (heading.HasValue && (double.IsNaN(heading.Value) || double.IsInfinity(heading.Value))) heading = null;
+            if (playerHeading == heading && (animate || headingStarted == 0)) return;
+            playerHeading = heading;
+            if (animate && heading.HasValue && displayedHeading.HasValue && IsHandleCreated && Visible)
             {
-                double? heading = value.HasValue && !double.IsNaN(value.Value) && !double.IsInfinity(value.Value) ? value : null;
-                if (playerHeading == heading) return;
-                playerHeading = heading;
-                Invalidate();
+                headingOrigin = displayedHeading.Value;
+                headingStarted = AppClock.Now;
+                playerMotion.Start();
+                return;
             }
+            headingStarted = 0;
+            displayedHeading = heading;
+            Invalidate();
         }
         internal bool Current, Choosing, SelectingEncounter, ShowWikiPoints, Follow = true;
+        internal bool ShowReading, ShowFixedChests;
         internal WikiPoint Selected;
         internal Encounter SelectedLocal;
         internal WikiPoint GuideTarget { get { return guideTarget; } }
@@ -363,13 +401,14 @@ namespace StarbondMap
             playerMotion.Tick += (s, e) => AdvancePlayerMotion(AppClock.Now);
         }
 
-        internal void SetMap(MapDefinition selected, CancellationToken token, HashSet<string> minimapHidden = null)
+        internal void SetMap(MapDefinition selected, CancellationToken token)
         {
             DisposeTiles();
             retryTiles.Stop();
             playerMotion.Stop();
+            motionStarted = headingStarted = 0;
             displayedPlayer = null;
-            hiddenByMinimap = minimapHidden ?? new HashSet<string>(StringComparer.Ordinal);
+            markerCacheSource = markerCache = null;
             SetHighlightedArea(null, false);
             visibleZoom = -1;
             loading = 0;
@@ -425,19 +464,18 @@ namespace StarbondMap
             Invalidate();
         }
 
-        internal void SetEncounterDisplay(int? kinds, bool badges, bool showHidden = false)
+        internal void SetEncounterDisplay(int? kinds, bool badges)
         {
-            if (visibleEncounterKinds == kinds && encounterBadges == badges && showTemporarilyHiddenEncounters == showHidden) return;
+            if (visibleEncounterKinds == kinds && encounterBadges == badges) return;
             visibleEncounterKinds = kinds;
             encounterBadges = badges;
-            showTemporarilyHiddenEncounters = showHidden;
             Invalidate();
         }
 
-        internal bool TemporarilyHidden(WikiPoint point) { return hiddenByMinimap.Contains(point.Id); }
         internal bool IsCompleted(WikiPoint point)
         {
-            return ManuallyCompleted.Contains(point.Id) || Completed.Contains(point.Id) || point.Keys.Any(Completed.Contains);
+            return ManuallyCompleted.Contains(point.Id) ||
+                (!point.IsReferencePoint && (Completed.Contains(point.Id) || point.Keys.Any(Completed.Contains)));
         }
 
         internal bool IsCompleted(Encounter record)
@@ -482,7 +520,8 @@ namespace StarbondMap
         {
             if (!Player.HasValue) return;
             Follow = true;
-            playerMotion.Stop();
+            motionStarted = 0;
+            if (headingStarted == 0) playerMotion.Stop();
             displayedPlayer = Player;
             CenterAt(Player.Value);
         }
@@ -507,24 +546,39 @@ namespace StarbondMap
                 playerMotion.Start();
                 return;
             }
-            playerMotion.Stop();
+            motionStarted = 0;
+            if (headingStarted == 0) playerMotion.Stop();
             PresentPlayer(at);
         }
 
         private void AdvancePlayerMotion(long now)
         {
-            if (!Player.HasValue) { playerMotion.Stop(); return; }
-            float amount = (float)Math.Min(1, (now - motionStarted) / 95.0);
-            PointF target = Player.Value;
-            PresentPlayer(new PointF(motionOrigin.X + (target.X - motionOrigin.X) * amount,
-                motionOrigin.Y + (target.Y - motionOrigin.Y) * amount));
-            if (amount >= 1) playerMotion.Stop();
+            if (headingStarted != 0)
+            {
+                double amount = Math.Min(1, (now - headingStarted) / (double)MotionDuration);
+                double delta = Math.IEEERemainder(playerHeading.Value - headingOrigin, 2 * Math.PI);
+                displayedHeading = headingOrigin + delta * amount;
+                if (amount >= 1) headingStarted = 0;
+                Invalidate();
+            }
+            if (motionStarted != 0 && !Player.HasValue) motionStarted = 0;
+            if (motionStarted != 0)
+            {
+                float amount = (float)Math.Min(1, (now - motionStarted) / (double)MotionDuration);
+                PointF target = Player.Value;
+                PresentPlayer(new PointF(motionOrigin.X + (target.X - motionOrigin.X) * amount,
+                    motionOrigin.Y + (target.Y - motionOrigin.Y) * amount));
+                if (amount >= 1) motionStarted = 0;
+            }
+            if (motionStarted == 0 && headingStarted == 0) playerMotion.Stop();
         }
 
         internal void FinishPlayerMotion()
         {
             if (!playerMotion.Enabled) return;
             playerMotion.Stop();
+            motionStarted = headingStarted = 0;
+            displayedHeading = playerHeading;
             if (Player.HasValue) PresentPlayer(Player.Value);
         }
 
@@ -707,19 +761,21 @@ namespace StarbondMap
 
         internal bool PointShown(WikiPoint point)
         {
+            if (point.IsReferencePoint)
+                return (point.Icon == WikiFeature.Reading ? ShowReading : ShowFixedChests) &&
+                    !IsCompleted(point) && (!restrictEncounterArea || highlightedArea == null || highlightedArea.Contains(point.Location));
             if (restrictEncounterArea && highlightedArea != null && point.Feature != WikiFeature.None &&
                 point.AreaId != highlightedArea.Id) return false;
-            if (point.Feature != WikiFeature.None && visibleEncounterKinds.HasValue && !ShowWikiPoints && !SelectingEncounter &&
+            if (point.Feature != WikiFeature.None && visibleEncounterKinds.HasValue && (encounterBadges || !ShowWikiPoints) && !SelectingEncounter &&
                 (visibleEncounterKinds.Value & (1 << (int)point.Feature)) == 0) return false;
-            return (point.Icon != WikiFeature.None || ShowWikiPoints) && !IsCompleted(point) &&
-                (ShowWikiPoints || SelectingEncounter || aerialMarkers.Contains(point.Id) || !TemporarilyHidden(point) ||
-                 (showTemporarilyHiddenEncounters && point.Feature != WikiFeature.None));
+            return (point.Icon != WikiFeature.None || ShowWikiPoints) && !IsCompleted(point);
         }
 
         internal bool ShowsLocalEncounter(Encounter encounter)
         {
-            return !IsCompleted(encounter) &&
-                encounter.WikiPointKey == null && !Points.Any(point => point.Id == encounter.Key && point.Icon != WikiFeature.None) &&
+            string key = encounter.WikiPointKey ?? encounter.Key;
+            return !IsCompleted(encounter) && !Points.Any(point => point.Id == key &&
+                (encounter.WikiPointKey == null ? point.Icon != WikiFeature.None : point.Feature != WikiFeature.None)) &&
                 (!restrictEncounterArea || highlightedArea == null || highlightedArea.Contains(encounter.Location));
         }
 
@@ -736,6 +792,8 @@ namespace StarbondMap
         {
             base.OnPaint(e);
             Graphics g = e.Graphics;
+            int previousZoom = visibleZoom;
+            Rectangle previousTiles = visibleTiles;
             visibleZoom = -1;
             retryTiles.Stop();
             EnsureZoom();
@@ -754,7 +812,7 @@ namespace StarbondMap
                 var source = new RectangleF((float)(view.X * scale), (float)(view.Y * scale), (float)(view.Width * scale), (float)(view.Height * scale));
                 RectangleF dest = ScreenRect(view.X, view.Y, view.Width, view.Height);
                 g.DrawImage(raster.Image, dest, source, GraphicsUnit.Pixel);
-                if (map.TileUrl != null) PaintTiles(g, view);
+                if (map.TileUrl != null) PaintTiles(g, view, previousZoom, previousTiles);
             }
             g.SmoothingMode = SmoothingMode.AntiAlias;
             if (highlightedArea != null)
@@ -779,7 +837,7 @@ namespace StarbondMap
             return new RectangleF(tl.X, tl.Y, (float)(width * zoom), (float)(height * zoom));
         }
 
-        private void PaintTiles(Graphics g, RectangleF view)
+        private void PaintTiles(Graphics g, RectangleF view, int previousZoom, Rectangle previousTiles)
         {
             int z = Math.Max(map.MinZoom, Math.Min(map.MaxZoom, (int)Math.Round(7 + Math.Log(zoom, 2))));
             if (z == map.MinZoom) return;
@@ -790,7 +848,7 @@ namespace StarbondMap
             visibleTiles = Rectangle.FromLTRB(left, top, right + 1, bottom + 1);
             long age = AppClock.Now;
             long nextRetry = long.MaxValue;
-            int failed = 0;
+            bool failed = false, exhausted = false, permanent = false;
             for (int y = top; y <= bottom; y++)
                 for (int x = left; x <= right; x++)
                 {
@@ -807,11 +865,18 @@ namespace StarbondMap
                         continue;
                     }
                     entry.Used = age;
+                    if (z != previousZoom || !previousTiles.Contains(x, y)) entry.ReenterViewport();
                     if (entry.Image != null)
                         g.DrawImage(entry.Image, ScreenRect(map.Size.Width / 2.0 + x * stride, map.Size.Height / 2.0 + y * stride, stride, stride));
                     else if (!entry.Loading)
                     {
-                        failed++;
+                        failed = true;
+                        if (!entry.CanRetry)
+                        {
+                            exhausted |= !entry.PermanentFailure;
+                            permanent |= entry.PermanentFailure;
+                            continue;
+                        }
                         if (age >= entry.RetryAfter && loading < 4 && !stop.IsCancellationRequested) Fetch(tile, entry);
                         else if (entry.RetryAfter > age) nextRetry = Math.Min(nextRetry, entry.RetryAfter);
                     }
@@ -821,8 +886,10 @@ namespace StarbondMap
                 retryTiles.Interval = (int)Math.Max(50, nextRetry - AppClock.Now);
                 retryTiles.Start();
             }
-            if (failed > 0)
-                TextRenderer.DrawText(g, "部分细节瓦片未载入", Font, new Rectangle(10, Height - 28, Width - 20, 22),
+            if (failed)
+                TextRenderer.DrawText(g, permanent ? "部分细节瓦片不可用，切换地图后可重新检查" :
+                    exhausted ? "部分细节瓦片未载入，可移出视野后返回重试" : "部分细节瓦片未载入",
+                    Font, new Rectangle(10, Height - 28, Width - 20, 22),
                     Theme.Text, Theme.Canvas, TextFormatFlags.Bottom | TextFormatFlags.NoPrefix);
         }
 
@@ -831,13 +898,16 @@ namespace StarbondMap
             MapDefinition source = map;
             CancellationToken token = stop;
             entry.Loading = true;
+            entry.Attempts++;
             loading++;
             Bitmap image = null;
+            bool transient = false;
             try { image = await Task.Run(() => WikiClient.LoadTile(source, tile, token), token); }
             catch (OperationCanceledException) { }
+            catch (WikiClient.TransientDownloadException) { transient = true; }
             catch (WebException) { }
             catch (InvalidDataException) { }
-            catch (IOException) { }
+            catch (IOException) { transient = true; }
             catch (ArgumentException) { }
             finally
             {
@@ -850,7 +920,7 @@ namespace StarbondMap
                 {
                     entry.Image = image;
                     entry.Loading = false;
-                    if (image == null) entry.RetryAfter = AppClock.Now + 6500;
+                    if (image == null) entry.RecordFailure(transient, AppClock.Now);
                     loading--;
                     int budget = visibleZoom < 0 ? 92 : Math.Max(92, visibleTiles.Width * visibleTiles.Height + 4);
                     var expired = tiles.Where(p => !p.Value.Loading &&
@@ -868,6 +938,7 @@ namespace StarbondMap
 
         private void PaintMarkers(Graphics g, RectangleF view)
         {
+            WikiPoint[] visiblePoints = PointsNearView(view);
             bool standaloneAnchor = ShowStandaloneAnchor(view);
             using (var pointColor = new SolidBrush(Color.FromArgb(160, 230, 238, 233)))
             using (var registeredColor = new SolidBrush(Color.FromArgb(220, 167, 255)))
@@ -875,7 +946,7 @@ namespace StarbondMap
             using (var ink = new SolidBrush(Theme.Canvas))
             using (var edge = new Pen(Theme.Canvas, 2.5f) { LineJoin = LineJoin.Round })
             {
-                foreach (WikiPoint point in Points)
+                foreach (WikiPoint point in visiblePoints)
                 {
                     if (standaloneAnchor && point.Id == anchorMarker.Id) continue;
                     if (point.Icon != WikiFeature.None || !view.Contains(point.Location) || !PointShown(point)) continue;
@@ -884,7 +955,7 @@ namespace StarbondMap
                     g.FillEllipse(point == Selected ? Brushes.White : pointColor, p.X - r, p.Y - r, 2 * r, 2 * r);
                     if (point == Selected) g.DrawEllipse(edge, p.X - r, p.Y - r, 2 * r, 2 * r);
                 }
-                PaintPins(g, view);
+                PaintPins(g, view, visiblePoints);
                 foreach (Encounter encounter in Encounters)
                 {
                     if (!view.Contains(encounter.Location) || !ShowsLocalEncounter(encounter)) continue;
@@ -1028,10 +1099,22 @@ namespace StarbondMap
                 point.Id == anchorMarker.Id && view.Contains(point.Location) && PointShown(point));
         }
 
-        private void PaintPins(Graphics graphics, RectangleF view)
+        private WikiPoint[] PointsNearView(RectangleF view)
+        {
+            if (markerCacheSource != Points || !markerCacheBounds.Contains(view) ||
+                markerCacheBounds.Width > 3 * view.Width || markerCacheBounds.Height > 3 * view.Height)
+            {
+                markerCacheSource = Points;
+                markerCacheBounds = RectangleF.Inflate(view, view.Width / 3, view.Height / 3);
+                markerCache = Points.Where(point => markerCacheBounds.Contains(point.Location)).ToArray();
+            }
+            return markerCache;
+        }
+
+        private void PaintPins(Graphics graphics, RectangleF view, WikiPoint[] visiblePoints)
         {
             WikiPoint selectedPin = null;
-            foreach (WikiPoint point in Points)
+            foreach (WikiPoint point in visiblePoints)
             {
                 if (point.Icon == WikiFeature.None || !view.Contains(point.Location) || !PointShown(point)) continue;
                 PointF display = ToDisplay(point.Location);
@@ -1044,7 +1127,7 @@ namespace StarbondMap
             {
                 PointF display = ToDisplay(selectedPin.Location);
                 PaintPin(graphics, selectedPin.Icon, display, PinSize + 2);
-                if (selectedPin.Feature != WikiFeature.None)
+                if (selectedPin.Feature != WikiFeature.None || selectedPin.IsReferencePoint)
                 {
                     float radius = PinSize / 2 + 4;
                     using (var selection = new Pen(Theme.Gold, 2))
@@ -1075,6 +1158,28 @@ namespace StarbondMap
             PaintPin(graphics, icon, at, size);
         }
 
+        internal static void PaintReferenceGlyph(Graphics graphics, WikiFeature feature, PointF p, float size)
+        {
+            float unit = size / 8;
+            using (var outline = new Pen(Color.White, 1.4f) { LineJoin = LineJoin.Round })
+            {
+                if (feature == WikiFeature.Reading)
+                {
+                    graphics.DrawPolygon(outline, new[] {
+                        new PointF(p.X - 2.4f * unit, p.Y - 1.7f * unit), new PointF(p.X, p.Y - unit),
+                        new PointF(p.X + 2.4f * unit, p.Y - 1.7f * unit), new PointF(p.X + 2.4f * unit, p.Y + 1.3f * unit),
+                        new PointF(p.X, p.Y + 2 * unit), new PointF(p.X - 2.4f * unit, p.Y + 1.3f * unit) });
+                    graphics.DrawLine(outline, p.X, p.Y - unit, p.X, p.Y + 2 * unit);
+                }
+                else
+                {
+                    graphics.DrawRectangle(outline, p.X - 2.4f * unit, p.Y - 1.65f * unit, 4.8f * unit, 3.4f * unit);
+                    graphics.DrawLine(outline, p.X - 2.4f * unit, p.Y - .35f * unit, p.X + 2.4f * unit, p.Y - .35f * unit);
+                    graphics.DrawLine(outline, p.X, p.Y - .35f * unit, p.X, p.Y + .65f * unit);
+                }
+            }
+        }
+
         private void PaintPin(Graphics graphics, WikiFeature feature, PointF p, float size)
         {
             if (encounterBadges && feature >= WikiFeature.ChipoPuzzle && feature <= WikiFeature.Astraxiom)
@@ -1101,6 +1206,16 @@ namespace StarbondMap
             float unit = size / 8;
             switch (feature)
             {
+                case WikiFeature.Reading:
+                case WikiFeature.FixedChest:
+                    using (var background = new SolidBrush(feature == WikiFeature.Reading ? Theme.Teal : Color.FromArgb(113, 67, 34)))
+                    {
+                        var badge = new RectangleF(p.X - size / 2, p.Y - size / 2, size, size);
+                        graphics.FillEllipse(background, badge);
+                        graphics.DrawEllipse(Pens.White, badge);
+                    }
+                    PaintReferenceGlyph(graphics, feature, p, size);
+                    break;
                 case WikiFeature.ChipoPuzzle:
                     graphics.FillRectangle(white, p.X - 2.6f * unit, p.Y - 2 * unit, 5.2f * unit, 5 * unit);
                     graphics.FillEllipse(white, p.X - 1.3f * unit, p.Y - 3.9f * unit, 2.6f * unit, 2.6f * unit);
@@ -1140,18 +1255,31 @@ namespace StarbondMap
 
         private void PaintPlayer(Graphics graphics, PointF at, Pen edge)
         {
-            double angle = PlayerHeading ?? -Math.PI / 2;
+            if (!Current || !displayedHeading.HasValue)
+            {
+                using (var fill = new SolidBrush(Current ? Color.FromArgb(120, 245, 232) : Theme.Muted))
+                {
+                    var dot = new RectangleF(at.X - 6, at.Y - 6, 12, 12);
+                    graphics.FillEllipse(fill, dot);
+                    graphics.DrawEllipse(edge, dot);
+                }
+                return;
+            }
+            double angle = displayedHeading.Value;
             float x = (float)Math.Cos(angle), y = (float)Math.Sin(angle);
             var arrow = new[]
             {
                 new PointF(at.X + x * 16, at.Y + y * 16),
-                new PointF(at.X - x * 8 - y * 9, at.Y - y * 8 + x * 9),
-                new PointF(at.X - x * 8 + y * 9, at.Y - y * 8 - x * 9)
+                new PointF(at.X - x * 8 - y * 8, at.Y - y * 8 + x * 8),
+                new PointF(at.X - x * 4, at.Y - y * 4),
+                new PointF(at.X - x * 8 + y * 8, at.Y - y * 8 - x * 8)
             };
-            using (var fill = new SolidBrush(Current ? Color.FromArgb(120, 245, 232) : Theme.Muted))
+            using (var fill = new SolidBrush(Color.FromArgb(249, 184, 64)))
+            using (var rim = new Pen(Color.FloralWhite, 1.5f) { LineJoin = LineJoin.Round })
             {
-                graphics.FillPolygon(fill, arrow);
                 graphics.DrawPolygon(edge, arrow);
+                graphics.FillPolygon(fill, arrow);
+                graphics.DrawPolygon(rim, arrow);
             }
         }
 

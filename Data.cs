@@ -17,12 +17,12 @@ using JsonObject = System.Collections.Generic.Dictionary<string, object>;
 
 namespace StarbondMap
 {
-    internal enum WikiFeature { None, ChipoPuzzle, ExplorationChallenge, Umi, Astraxiom, StarNode, SimpleNode, TeleportPortal }
+    internal enum WikiFeature { None, ChipoPuzzle, ExplorationChallenge, Umi, Astraxiom, StarNode, SimpleNode, TeleportPortal, Reading, FixedChest }
 
     internal sealed class WikiPoint
     {
         private static readonly string[] NoChipos = new string[0];
-        internal readonly string Id, Name, Type, TeleportLandingId;
+        internal readonly string Id, Name, Type, TeleportLandingId, ChipoStoryCondition;
         internal readonly string[] Keys, ChipoIds;
         internal readonly int AreaId;
         private readonly string[] conditionalChipos;
@@ -30,17 +30,21 @@ namespace StarbondMap
         internal readonly WikiFeature Feature, Icon;
         private readonly bool regionCounted;
         internal WikiPoint(string id, string name, string type, string[] keys, PointF location, string categoryLabel = null,
-            string teleportLandingId = null, string[] chipoIds = null, string[] conditionalChipos = null)
-            : this(id, name, type, keys, location, FeatureFromPoint(type, categoryLabel), false, teleportLandingId, chipoIds, conditionalChipos) { }
+            string teleportLandingId = null, string[] chipoIds = null, string[] conditionalChipos = null,
+            WikiFeature mapIcon = WikiFeature.None, string chipoStoryCondition = null)
+            : this(id, name, type, keys, location, FeatureFromPoint(type, categoryLabel), false,
+                teleportLandingId, chipoIds, conditionalChipos, mapIcon: mapIcon, chipoStoryCondition: chipoStoryCondition) { }
 
         internal WikiPoint(string id, string name, string type, string[] keys, PointF location, WikiFeature feature, bool regionCounted,
-            string teleportLandingId = null, string[] chipoIds = null, string[] conditionalChipos = null, int areaId = 0)
+            string teleportLandingId = null, string[] chipoIds = null, string[] conditionalChipos = null, int areaId = 0,
+            WikiFeature mapIcon = WikiFeature.None, string chipoStoryCondition = null)
         {
             Id = id; Name = name; Type = type; Keys = keys; Location = location;
             Feature = feature; TeleportLandingId = teleportLandingId;
             ChipoIds = chipoIds ?? NoChipos;
+            ChipoStoryCondition = chipoStoryCondition;
             this.conditionalChipos = conditionalChipos ?? NoChipos;
-            Icon = feature != WikiFeature.None ? feature : AnchorIcon();
+            Icon = mapIcon != WikiFeature.None ? mapIcon : feature != WikiFeature.None ? feature : AnchorIcon();
             this.regionCounted = regionCounted;
             AreaId = areaId;
         }
@@ -67,6 +71,8 @@ namespace StarbondMap
             }
         }
         internal bool IsAnchor { get { return Type == "teleport" || Type == "star_node"; } }
+        internal bool IsReferencePoint { get { return Icon == WikiFeature.Reading || Icon == WikiFeature.FixedChest; } }
+        internal WikiFeature EncounterKind { get { return IsReferencePoint ? Icon : Feature; } }
         internal bool ConditionalSpawnFor(string id) { return System.Array.IndexOf(conditionalChipos, id) >= 0; }
         internal bool IsTeleportLanding { get { return Id.StartsWith(TeleportAnchor.LandingPrefix, StringComparison.Ordinal); } }
         internal bool HasAnchorName { get { return Name != Id && Name != "传送点" && !Name.StartsWith("落点 ", StringComparison.Ordinal); } }
@@ -74,12 +80,14 @@ namespace StarbondMap
         {
             get
             {
-                switch (Feature)
+                switch (EncounterKind)
                 {
                     case WikiFeature.ChipoPuzzle: return "奇波解谜";
                     case WikiFeature.ExplorationChallenge: return "探索挑战";
                     case WikiFeature.Umi: return "乌咪";
                     case WikiFeature.Astraxiom: return "星律";
+                    case WikiFeature.Reading: return "书籍";
+                    case WikiFeature.FixedChest: return "宝箱";
                     default: return null;
                 }
             }
@@ -87,9 +95,9 @@ namespace StarbondMap
 
         public override string ToString()
         {
-            string category = FeatureLabel;
+            string category = IsReferencePoint ? (Icon == WikiFeature.Reading ? "阅读物" : "固定宝箱") : FeatureLabel;
             string title = category == null || category == Name ? Name : category + " · " + Name;
-            if (category != null && !regionCounted) title += "（基础点位）";
+            if (Feature != WikiFeature.None && !regionCounted) title += "（基础点位）";
             return string.Format("{0}  ({1:0}, {2:0})", title, Location.X, Location.Y);
         }
     }
@@ -233,6 +241,40 @@ namespace StarbondMap
         private static readonly Regex Wrapper = new Regex(@"^\s*window\.TCMapData\.receive\(""(?<id>tc-\d+)""\s*,\s*""(?<data>[A-Za-z0-9+/=]+)""\s*\);\s*$",
             RegexOptions.CultureInvariant, TimeSpan.FromSeconds(3));
         internal static readonly string[] MapIds = { "tc-200000", "tc-100000", "tc-101000" };
+        // 素素地图固定宝箱与公测 Wiki 缓存按场景、游戏点位 ID 和投影坐标交叉核对。
+        // 新芽山谷有八个已核对的金质宝箱在 Wiki 中归为采集物。
+        private static readonly HashSet<string> FixedChestIds = new HashSet<string>(StringComparer.Ordinal)
+        {
+            "worldmap_100.json:1301040", "worldmap_100.json:1301041", "worldmap_100.json:1301042",
+            "worldmap_100.json:1301043", "worldmap_100.json:2610493", "worldmap_100.json:2610497",
+            "worldmap_100.json:2610648", "worldmap_100.json:2610649", "worldmap_100.json:2610650",
+            "worldmap_100.json:2610651", "worldmap_100.json:2610652", "worldmap_100.json:2610653",
+            "worldmap_100.json:2610654", "worldmap_100.json:2610655", "worldmap_100.json:2610656",
+            "worldmap_100.json:2610657", "worldmap_100.json:3600002", "worldmap_100.json:3600012",
+            "worldmap_100.json:3600015", "worldmap_100.json:3600042", "worldmap_100.json:3600046",
+            "worldmap_100.json:3600047", "worldmap_100.json:3600049", "worldmap_100.json:3600072",
+            "worldmap_100.json:3600103", "worldmap_100.json:3600104", "worldmap_100.json:3600105",
+            "worldmap_100.json:3600106", "worldmap_100.json:3600107", "worldmap_100.json:3600108",
+            "worldmap_100.json:3600109", "worldmap_100.json:3600110", "worldmap_100.json:3600111",
+            "worldmap_100.json:3600120", "worldmap_100.json:3600756", "worldmap_100.json:3600758",
+            "worldmap_100.json:3600759", "worldmap_100.json:3600760", "worldmap_100.json:3600770",
+            "worldmap_100.json:3600771", "worldmap_100.json:3600773", "worldmap_100.json:3600776",
+            "worldmap_100.json:4000002", "worldmap_100.json:4000003", "worldmap_100.json:4000004",
+            "worldmap_100.json:4000005", "worldmap_100.json:4000006", "worldmap_100.json:400358",
+            "worldmap_100.json:400359", "worldmap_100.json:400360", "worldmap_100.json:401151",
+            "worldmap_100.json:401152", "worldmap_100.json:401153", "worldmap_100.json:401154",
+            "worldmap_100.json:401155", "worldmap_100.json:401156", "worldmap_100.json:401157",
+            "worldmap_100.json:5400013",
+            "worldmap_100.json:2610107", "worldmap_100.json:3600051", "worldmap_100.json:3600057",
+            "worldmap_100.json:3600064", "worldmap_100.json:3600080", "worldmap_100.json:4000018",
+            "worldmap_100.json:4000019", "worldmap_100.json:5400014",
+            "worldmap_101.json:2500145", "worldmap_101.json:2500147", "worldmap_101.json:2500148",
+            "worldmap_101.json:2500153", "worldmap_101.json:400813", "worldmap_101.json:400814",
+            "worldmap_101.json:400815", "worldmap_101.json:5900284", "worldmap_101.json:5900785",
+            "worldmap_200.json:400172", "worldmap_200.json:400173", "worldmap_200.json:400174",
+            "worldmap_200.json:400175", "worldmap_200.json:400176", "worldmap_200.json:400177",
+            "worldmap_200.json:400178", "worldmap_200.json:400179",
+        };
 
         internal static MapDefinition[] LoadCatalog(CancellationToken stop)
         {
@@ -474,17 +516,25 @@ namespace StarbondMap
                 var capture = poolControls.Contains(id) || isStory ? null : JsonFields.OptionalObject(point, "capture");
                 string[] chipos = null;
                 string[] conditional = null;
+                string appearance = null;
                 if (capture != null)
                 {
                     var species = JsonFields.OptionalArray(capture, "entries").OfType<JsonObject>().ToArray();
                     chipos = species.Select(item => JsonFields.OptionalString(item, "petId"))
                         .Where(ChipoSpecies.IsId).Distinct(StringComparer.Ordinal).ToArray();
-                    bool restricted = point.ContainsKey("randomPool") || (raw != null && !string.IsNullOrEmpty(JsonFields.OptionalString(raw, "appearCond")));
+                    appearance = raw == null ? null : JsonFields.OptionalString(raw, "appearCond");
+                    bool restricted = point.ContainsKey("randomPool") || !string.IsNullOrEmpty(appearance);
                     conditional = restricted ? chipos : chipos.Where(pet => !species.Where(item => JsonFields.OptionalString(item, "petId") == pet)
                         .SelectMany(item => JsonFields.OptionalArray(item, "branches").OfType<JsonObject>()).Any(IsUnrestrictedSpawn)).ToArray();
                 }
-                result.Add(new WikiPoint(id, name, type, keys.ToArray(), at, JsonFields.OptionalString(point, "categoryLabel"),
-                    type == "star_node" || type == "teleport" ? LinkedLandingId(point) : null, chipos, conditional));
+                string label = JsonFields.OptionalString(point, "categoryLabel");
+                WikiFeature mapIcon = WikiFeature.None;
+                if (type == "book" && label == "阅读物") mapIcon = WikiFeature.Reading;
+                if (FixedChestIds.Contains(id) && ((type == "chest" && label == "宝箱") ||
+                    (type == "flower" && label == "采集物" && name == "金质宝箱"))) mapIcon = WikiFeature.FixedChest;
+                result.Add(new WikiPoint(id, name, type, keys.ToArray(), at, label,
+                    type == "star_node" || type == "teleport" ? LinkedLandingId(point) : null, chipos, conditional, mapIcon,
+                    ChipoSpawnStory.KnownCondition(appearance)));
             }
             if (result.Count == 0) throw new InvalidDataException("Wiki 没有返回有效点位。");
             return result.ToArray();
@@ -725,6 +775,34 @@ namespace StarbondMap
             return loaded;
         }
 
+        internal sealed class TransientDownloadException : WebException
+        {
+            internal TransientDownloadException(WebException cause)
+                : base("无法读取 Wiki 资源：" + cause.Message, cause) { }
+        }
+
+        internal static bool IsTransientDownloadFailure(WebExceptionStatus status, int? httpStatus)
+        {
+            if (httpStatus.HasValue)
+                return httpStatus == 408 || httpStatus == 429 || (httpStatus >= 500 && httpStatus <= 599);
+            switch (status)
+            {
+                case WebExceptionStatus.Timeout:
+                case WebExceptionStatus.RequestCanceled: // 本地截止时间也会中止请求，调用方的取消已提前处理。
+                case WebExceptionStatus.NameResolutionFailure:
+                case WebExceptionStatus.ProxyNameResolutionFailure:
+                case WebExceptionStatus.ConnectFailure:
+                case WebExceptionStatus.SendFailure:
+                case WebExceptionStatus.ReceiveFailure:
+                case WebExceptionStatus.ConnectionClosed:
+                case WebExceptionStatus.KeepAliveFailure:
+                case WebExceptionStatus.PipelineFailure:
+                    return true;
+                default:
+                    return false;
+            }
+        }
+
         private static byte[] Download(Uri url, int maxBytes, CancellationToken stop)
         {
             if (!AllowDownloads) throw new IOException("自测需要包内提供完整的地图文件。");
@@ -759,8 +837,15 @@ namespace StarbondMap
                     {
                         stop.ThrowIfCancellationRequested();
                         using (var response = ex.Response as HttpWebResponse)
+                        {
                             if (attempt > 0 || (response != null && (int)response.StatusCode < 500))
+                            {
+                                int? status = response == null ? (int?)null : (int)response.StatusCode;
+                                if (IsTransientDownloadFailure(ex.Status, status))
+                                    throw new TransientDownloadException(ex);
                                 throw new WebException("无法读取 Wiki 资源：" + ex.Message, ex);
+                            }
+                        }
                     }
                 }
             }
@@ -931,6 +1016,24 @@ namespace StarbondMap
         {
             HashSet<string> keys;
             return imported.TryGetValue(map, out keys) && keys.Contains(key);
+        }
+
+        internal bool CanRestoreAutomaticCompletion(Encounter record, string[] pointKeys)
+        {
+            return record.Stage == EncounterStage.Complete && !record.IsManualCompletion && encounters.Contains(record) &&
+                !pointKeys.Any(key => Imported(record.MapId, key)) &&
+                !Records(record.MapId).Any(other => other.IsManualCompletion &&
+                    pointKeys.Contains(other.WikiPointKey ?? other.Key));
+        }
+
+        internal bool RestoreAutomaticCompletion(Encounter record, string[] pointKeys, string currentPointId = null)
+        {
+            if (!CanRestoreAutomaticCompletion(record, pointKeys)) return false;
+            Encounter restored = record.UndoCompletion();
+            if (currentPointId != null && currentPointId != (record.WikiPointKey ?? record.Key))
+                restored = restored.WithWikiPoint(currentPointId);
+            Put(restored, pointKeys);
+            return true;
         }
 
         internal HashSet<string> HiddenOnMinimap(string map)
