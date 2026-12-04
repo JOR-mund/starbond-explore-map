@@ -1,0 +1,19 @@
+[package]
+name = "starbond-capture"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+image.workspace = true
+parking_lot.workspace = true
+starbond-vision = { path = "../starbond-vision" }
+starbond-win32 = { path = "../starbond-win32" }
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_Storage_Xps",
+    "Win32_UI_WindowsAndMessaging",
+] }

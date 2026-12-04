@@ -1,0 +1,15 @@
+[package]
+name = "starbond-storage"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+base64.workspace = true
+parking_lot.workspace = true
+rusqlite.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+starbond-domain = { path = "../starbond-domain" }
+thiserror.workspace = true
+uuid.workspace = true

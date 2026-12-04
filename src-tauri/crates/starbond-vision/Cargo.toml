@@ -1,0 +1,10 @@
+[package]
+name = "starbond-vision"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+image.workspace = true
+rayon.workspace = true
+serde.workspace = true
+starbond-domain = { path = "../starbond-domain" }

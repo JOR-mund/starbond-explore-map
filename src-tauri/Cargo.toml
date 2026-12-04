@@ -1,0 +1,85 @@
+[workspace]
+resolver = "2"
+members = [
+    ".",
+    "crates/starbond-domain",
+    "crates/starbond-storage",
+    "crates/starbond-capture",
+    "crates/starbond-vision",
+    "crates/starbond-ocr",
+    "crates/starbond-win32",
+    "crates/starbond-automation",
+]
+
+[workspace.package]
+version = "2.0.0"
+edition = "2024"
+
+[workspace.dependencies]
+anyhow = "1.0"
+base64 = "0.22"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
+parking_lot = "0.12"
+rayon = "1.10"
+regex = "1.11"
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "gzip", "deflate"] }
+rusqlite = { version = "0.34", features = ["bundled"] }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+sha2 = "0.10"
+thiserror = "2.0"
+tokio = { version = "1.45", features = ["rt-multi-thread", "sync", "time", "macros"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+uuid = { version = "1.16", features = ["v4"] }
+
+[package]
+name = "starbond-atlas"
+version.workspace = true
+edition.workspace = true
+description = "星原探索地图 2.0 (Starbond Atlas) Windows x64"
+
+[lib]
+name = "starbond_atlas_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = ["protocol-asset", "tray-icon"] }
+tauri-plugin-dialog = "2"
+tauri-plugin-fs = "2"
+tauri-plugin-global-shortcut = "2"
+tauri-plugin-opener = "2"
+anyhow.workspace = true
+base64.workspace = true
+image.workspace = true
+parking_lot.workspace = true
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+uuid.workspace = true
+
+starbond-domain = { path = "crates/starbond-domain" }
+starbond-storage = { path = "crates/starbond-storage" }
+starbond-capture = { path = "crates/starbond-capture" }
+starbond-vision = { path = "crates/starbond-vision" }
+starbond-ocr = { path = "crates/starbond-ocr" }
+starbond-win32 = { path = "crates/starbond-win32" }
+starbond-automation = { path = "crates/starbond-automation" }
+
+[features]
+# Enabled automatically by `npm run tauri build` to embed `dist/` inside the Windows EXE
+custom-protocol = ["tauri/custom-protocol"]
+
+[profile.release]
+panic = "abort"
+codegen-units = 1
+lto = "thin"
+opt-level = 3
+strip = true
