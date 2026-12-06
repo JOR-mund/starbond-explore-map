@@ -11,31 +11,41 @@ import {
   LocateFixed,
   RefreshCw,
   RotateCcw,
+  Route,
   ScanLine,
   Search,
   Star,
   X,
 } from 'lucide-react';
+import { TeleportGuidanceBadge } from '@/components/workstation/TeleportGuidanceBadge';
+import { formatHotkeyDisplay, isHotkeyEnabled } from '@/lib/hotkeys';
 import { atlasApi } from '@/lib/ipc';
 import {
+  findAreaById,
   getChipoSpawns,
-  resolveActiveArea,
   useAtlasStore,
 } from '@/stores/atlasStore';
-import { assetUrl, type ChipoSpecies, type EffectiveChipoProgress, type MapPoint } from '@/types/atlas';
+import {
+  assetUrl,
+  type ChipoSpecies,
+  type EffectiveChipoProgress,
+  type MapPoint,
+  type OverlayTeleportHint,
+} from '@/types/atlas';
 
-export const ChipoRibbon: React.FC<{
+const ChipoRibbonImpl: React.FC<{
   favoritesOnly?: boolean;
   guidedSpawn: MapPoint | null;
-}> = ({ favoritesOnly = false, guidedSpawn }) => {
+  teleportHint?: OverlayTeleportHint | null;
+  onLocateTeleport?: () => void;
+}> = ({ favoritesOnly = false, guidedSpawn, teleportHint = null, onLocateTeleport }) => {
   const chipoCatalog = useAtlasStore((s) => s.chipoCatalog);
   const areaRoster = useAtlasStore((s) => s.areaRoster);
   const chipoProgress = useAtlasStore((s) => s.chipoProgress);
   const currentMapId = useAtlasStore((s) => s.currentMapId);
   const dataset = useAtlasStore((s) => s.dataset);
-  const selectedAreaMode = useAtlasStore((s) => s.selectedAreaMode);
+  const activeAreaId = useAtlasStore((s) => s.activeAreaId);
   const setSelectedAreaMode = useAtlasStore((s) => s.setSelectedAreaMode);
-  const telemetry = useAtlasStore((s) => s.telemetry);
   const account = useAtlasStore((s) => s.account);
   const guideHotkey = useAtlasStore((s) => s.guideHotkey);
   const chipoQuery = useAtlasStore((s) => s.chipoQuery);
@@ -77,11 +87,8 @@ export const ChipoRibbon: React.FC<{
   }, []);
 
   const activeArea = useMemo(
-    () =>
-      favoritesOnly || chipoAllRegions
-        ? null
-        : resolveActiveArea(dataset, selectedAreaMode, telemetry),
-    [favoritesOnly, chipoAllRegions, dataset, selectedAreaMode, telemetry],
+    () => (favoritesOnly || chipoAllRegions ? null : findAreaById(dataset, activeAreaId)),
+    [favoritesOnly, chipoAllRegions, dataset, activeAreaId],
   );
 
   const areaSpeciesSet = useMemo(() => {
@@ -183,6 +190,23 @@ export const ChipoRibbon: React.FC<{
       <div className="flex-1 min-w-0 flex flex-col gap-2 overflow-hidden">
         {/* Toolbar row */}
         <div className="flex items-center gap-1.5 shrink-0 flex-wrap">
+          {favoritesOnly && (
+            <div className="flex items-center p-0.5 rounded-lg bg-[var(--surface-subtle)] border border-[var(--border-subtle)] shrink-0">
+              <button
+                type="button"
+                onClick={() => setNavSection('routes')}
+                className="h-6 px-2 rounded-md text-[10.5px] font-medium text-[var(--text-muted)] hover:text-[var(--text-primary)] flex items-center gap-1 transition whitespace-nowrap cursor-pointer"
+              >
+                <Route className="w-3 h-3 shrink-0" />
+                <span>刷星彩路线</span>
+              </button>
+              <span className="h-6 px-2 rounded-md text-[10.5px] font-semibold bg-sky-500/20 text-sky-700 dark:text-sky-200 border border-sky-500/40 flex items-center gap-1 whitespace-nowrap">
+                <Star className="w-3 h-3 fill-current shrink-0" />
+                <span>收藏奇波</span>
+              </span>
+            </div>
+          )}
+
           <div className="relative w-44">
             <Search className="w-3.5 h-3.5 text-[var(--text-muted)] absolute left-2.5 top-1/2 -translate-y-1/2" />
             <input
@@ -352,7 +376,7 @@ export const ChipoRibbon: React.FC<{
       </div>
 
       {/* Right: Selected Chipo Route & Starbond Control Card */}
-      <div className="w-[256px] shrink-0 astral-card rounded-xl p-2.5 flex flex-col justify-between gap-2 overflow-hidden">
+      <div className="w-[256px] shrink-0 astral-card rounded-xl p-2 flex flex-col justify-between gap-1.5 overflow-hidden">
         {selectedSpecies ? (
           <>
             <div className="flex items-center justify-between gap-2">
@@ -370,7 +394,7 @@ export const ChipoRibbon: React.FC<{
                     ? '当前范围无核验刷新点'
                     : spawns.habitatOnly
                       ? `${spawns.all.length} 处栖息地参考`
-                      : `路线进度 ${completedIds.length}/${spawns.all.length} 处`}
+                      : `路线进度 ${spawns.all.length - spawns.remaining.length}/${spawns.all.length} 处`}
                 </div>
               </div>
               <div className="flex items-center gap-1">
@@ -452,6 +476,14 @@ export const ChipoRibbon: React.FC<{
                   <div className="text-[11px] text-[var(--text-muted)]">该物种无星结奖励配置</div>
                 )}
 
+                {teleportHint && (
+                  <TeleportGuidanceBadge
+                    compact
+                    hint={teleportHint}
+                    onLocate={onLocateTeleport}
+                  />
+                )}
+
                 {storyGate && (
                   <div className="rounded-lg bg-amber-500/12 border border-amber-500/35 px-2 py-1 flex items-center gap-1.5 text-[10px] text-amber-800 dark:text-amber-200 truncate">
                     <AlertTriangle className="w-3 h-3 shrink-0 text-amber-500" />
@@ -468,13 +500,20 @@ export const ChipoRibbon: React.FC<{
                   className="w-full h-7 rounded-lg bg-gradient-to-r from-amber-400 to-orange-400 hover:from-amber-300 hover:to-orange-300 text-slate-950 font-bold text-[11px] flex items-center justify-center gap-1 cursor-pointer"
                 >
                   <CheckCircle2 className="w-3.5 h-3.5" />
-                  完成当前点{guideHotkey && guideHotkey !== 'disabled' ? ` (${guideHotkey})` : ''}
+                  完成当前点
+                  {isHotkeyEnabled(guideHotkey) ? ` (${formatHotkeyDisplay(guideHotkey)})` : ''}
                 </button>
               ) : (
                 <button
                   onClick={() => {
                     setNavSection('scanner');
-                    void atlasApi.startCatalogScan(null);
+                    void atlasApi.startCatalogScan(null).catch((err) => {
+                      useAtlasStore.getState().pushToast({
+                        title: '启动图鉴扫描失败',
+                        detail: String(err),
+                        tone: 'warning',
+                      });
+                    });
                   }}
                   className="w-full h-7 rounded-lg bg-sky-500/15 hover:bg-sky-500/25 border border-sky-500/40 text-sky-700 dark:text-sky-200 font-semibold text-[11px] flex items-center justify-center gap-1 cursor-pointer"
                 >
@@ -552,13 +591,15 @@ export const ChipoRibbon: React.FC<{
   );
 };
 
-const HorizontalChipoCard: React.FC<{
+export const ChipoRibbon = React.memo(ChipoRibbonImpl);
+
+const HorizontalChipoCard = React.memo<{
   species: ChipoSpecies;
   progress?: EffectiveChipoProgress;
   selected: boolean;
   onSelect: () => void;
   onToggleFavorite: (e: React.MouseEvent) => void;
-}> = ({ species, progress, selected, onSelect, onToggleFavorite }) => {
+}>(({ species, progress, selected, onSelect, onToggleFavorite }) => {
   const status = progress?.status ?? (species.rewardGoal === 0 ? 'no_reward' : 'unknown');
   const caught = progress?.caught ?? 0;
   const goal = species.rewardGoal;
@@ -652,4 +693,4 @@ const HorizontalChipoCard: React.FC<{
       </div>
     </div>
   );
-};
+});

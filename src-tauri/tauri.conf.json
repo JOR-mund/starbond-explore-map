@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "星原探索地图",
-  "version": "2.0.0",
+  "version": "3.2.3",
   "identifier": "com.starbond.atlas",
   "build": {
     "beforeDevCommand": "npm run dev",
@@ -16,6 +16,8 @@
         "label": "main",
         "title": "星原探索地图 · Starbond Atlas",
         "url": "index.html",
+        "create": false,
+        "visible": false,
         "width": 1460,
         "height": 900,
         "minWidth": 900,
@@ -24,14 +26,16 @@
         "decorations": false,
         "transparent": false,
         "resizable": true,
-        "shadow": true
+        "shadow": true,
+        "additionalBrowserArgs": "--disable-backgrounding-occluded-windows --disable-renderer-backgrounding"
       },
       {
         "label": "overlay",
-        "title": "星原探索地图 HUD",
+        "title": "星原探索地图 3.2.3 · 悬浮辅助地图",
         "url": "overlay.html",
-        "width": 360,
-        "height": 290,
+        "create": false,
+        "width": 340,
+        "height": 476,
         "x": 28,
         "y": 240,
         "visible": false,
@@ -41,14 +45,15 @@
         "skipTaskbar": true,
         "resizable": false,
         "shadow": false,
-        "focus": false
+        "focus": false,
+        "additionalBrowserArgs": "--disable-backgrounding-occluded-windows --disable-renderer-backgrounding"
       }
     ],
     "security": {
       "csp": null,
       "assetProtocol": {
         "enable": true,
-        "scope": ["$RESOURCE/**", "$APPLOCALDATA/**", "**"]
+        "scope": ["$RESOURCE/**", "$APPLOCALDATA/**"]
       }
     }
   },
@@ -60,7 +65,12 @@
       "resources/assets-3217420/": "assets-3217420/"
     },
     "windows": {
+      "webviewInstallMode": {
+        "type": "offlineInstaller",
+        "silent": true
+      },
       "nsis": {
+        "installMode": "perMachine",
         "languages": ["SimpChinese", "English"],
         "displayLanguageSelector": false
       }

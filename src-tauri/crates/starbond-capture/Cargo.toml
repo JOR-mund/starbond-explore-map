@@ -7,6 +7,8 @@ edition.workspace = true
 anyhow.workspace = true
 image.workspace = true
 parking_lot.workspace = true
+serde.workspace = true
+starbond-domain = { path = "../starbond-domain" }
 starbond-vision = { path = "../starbond-vision" }
 starbond-win32 = { path = "../starbond-win32" }
 

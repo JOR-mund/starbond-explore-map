@@ -1,8 +1,8 @@
 {
   "name": "starbond-atlas",
-  "version": "2.0.0",
+  "version": "3.2.3",
   "private": true,
-  "description": "星原探索地图 2.0 (Starbond Atlas) — 蓝色星原：旅谣 Windows x64 现代探索与奇波收集辅助",
+  "description": "星原探索地图 3.2.3 (Starbond Atlas) — 蓝色星原：旅谣 Windows x64 现代探索与奇波收集辅助",
   "type": "module",
   "scripts": {
     "dev": "vite",
@@ -10,6 +10,9 @@
     "preview": "vite preview",
     "tauri": "tauri",
     "pack-assets": "node tools/asset-packer/pack.mjs",
+    "bump:patch": "node tools/bump-version.mjs patch",
+    "bump:minor": "node tools/bump-version.mjs minor",
+    "pack-release": "node tools/package-release.mjs",
     "test": "vitest run",
     "test:watch": "vitest"
   },

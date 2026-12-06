@@ -23,7 +23,10 @@
     "core:event:default",
     "dialog:default",
     "fs:default",
-    "global-shortcut:default",
+    "global-shortcut:allow-register",
+    "global-shortcut:allow-unregister",
+    "global-shortcut:allow-unregister-all",
+    "global-shortcut:allow-is-registered",
     "opener:default"
   ]
 }

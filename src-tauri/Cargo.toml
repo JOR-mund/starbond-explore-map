@@ -12,7 +12,7 @@ members = [
 ]
 
 [workspace.package]
-version = "2.0.0"
+version = "3.2.3"
 edition = "2024"
 
 [workspace.dependencies]
@@ -37,7 +37,7 @@ uuid = { version = "1.16", features = ["v4"] }
 name = "starbond-atlas"
 version.workspace = true
 edition.workspace = true
-description = "星原探索地图 2.0 (Starbond Atlas) Windows x64"
+description = "星原探索地图 3.2.3 (Starbond Atlas) Windows x64"
 
 [lib]
 name = "starbond_atlas_lib"
@@ -76,9 +76,10 @@ starbond-automation = { path = "crates/starbond-automation" }
 [features]
 # Enabled automatically by `npm run tauri build` to embed `dist/` inside the Windows EXE
 custom-protocol = ["tauri/custom-protocol"]
+shiny-world3d-always = ["starbond-automation/shiny-world3d-always"]
 
 [profile.release]
-panic = "abort"
+# Keep default `panic = "unwind"` so tao, tokio::spawn_blocking, and worker-thread catch_unwind recover cleanly instead of aborting with 0xc0000409.
 codegen-units = 1
 lto = "thin"
 opt-level = 3

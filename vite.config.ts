@@ -1,12 +1,20 @@
+import fs from 'node:fs';
+import { resolve } from 'path';
 import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
 import tailwindcss from '@tailwindcss/vite';
-import { resolve } from 'path';
 
 const host = process.env.TAURI_DEV_HOST;
+const pkg = JSON.parse(fs.readFileSync(resolve(__dirname, 'package.json'), 'utf8')) as {
+  version?: string;
+};
+const appVersion = typeof pkg.version === 'string' && pkg.version.trim() ? pkg.version.trim() : '0.0.0';
 
 export default defineConfig({
   publicDir: 'src-tauri/resources',
+  define: {
+    __APP_VERSION__: JSON.stringify(appVersion),
+  },
   plugins: [react(), tailwindcss()],
   resolve: {
     alias: {

@@ -4,16 +4,17 @@ import {
   Maximize2,
   PanelLeft,
   RefreshCw,
+  Route,
   ScanLine,
   Sliders,
   Sparkles,
-  Star,
 } from 'lucide-react';
+import { APP_VERSION } from '@/lib/appVersion';
 import { atlasApi } from '@/lib/ipc';
 import { useAtlasStore } from '@/stores/atlasStore';
 import type { NavSection } from '@/types/atlas';
 
-export const TopLeftCommandCard: React.FC = () => {
+const TopLeftCommandCardImpl: React.FC = () => {
   const account = useAtlasStore((s) => s.account);
   const navSection = useAtlasStore((s) => s.navSection);
   const setNavSection = useAtlasStore((s) => s.setNavSection);
@@ -22,6 +23,7 @@ export const TopLeftCommandCard: React.FC = () => {
   const setDesktopMode = useAtlasStore((s) => s.setDesktopMode);
   const dockLayout = useAtlasStore((s) => s.dockLayout);
   const automation = useAtlasStore((s) => s.automation);
+  const pushToast = useAtlasStore((s) => s.pushToast);
 
   const isRunning = automation?.running ?? false;
   const isDocked = dockLayout.docked || desktopMode === 'snap_dock';
@@ -29,7 +31,7 @@ export const TopLeftCommandCard: React.FC = () => {
   const navItems: { id: NavSection; label: string; sub: string; icon: React.ReactNode }[] = [
     { id: 'explore', label: '奇遇与收集', sub: '实景图 · 自动完成', icon: <Compass className="w-4 h-4" /> },
     { id: 'chipo', label: '奇波图鉴', sub: '星结进度 · 刷新点', icon: <Sparkles className="w-4 h-4" /> },
-    { id: 'favorites', label: '收藏路线', sub: '跨区刷词条', icon: <Star className="w-4 h-4" /> },
+    { id: 'routes', label: '路线引导', sub: '刷星彩 · 偷蛋 · 收藏', icon: <Route className="w-4 h-4" /> },
     { id: 'scanner', label: '同步与定位', sub: '扫图鉴 · 手动校准', icon: <Sliders className="w-4 h-4" /> },
   ];
 
@@ -49,7 +51,7 @@ export const TopLeftCommandCard: React.FC = () => {
               星原探索地图
             </div>
             <div className="text-[10px] text-sky-600 dark:text-sky-400 font-medium">
-              ATLAS 2.0 · 3217420
+              ATLAS {APP_VERSION} · 3217420
             </div>
           </div>
         </div>
@@ -100,7 +102,13 @@ export const TopLeftCommandCard: React.FC = () => {
             disabled={isRunning}
             onClick={() => {
               setNavSection('scanner');
-              void atlasApi.startReadAccountInfo();
+              void atlasApi.startReadAccountInfo().catch((err) => {
+                pushToast({
+                  title: '读取账号信息失败',
+                  detail: String(err),
+                  tone: 'warning',
+                });
+              });
             }}
             title="自动读取游戏内星识等级、家园等级与当前主线"
             className="h-7 px-2 rounded-lg astral-subtle disabled:opacity-45 text-[11px] font-medium flex items-center gap-1 cursor-pointer"
@@ -112,7 +120,13 @@ export const TopLeftCommandCard: React.FC = () => {
             disabled={isRunning}
             onClick={() => {
               setNavSection('scanner');
-              void atlasApi.startCatalogScan(null);
+              void atlasApi.startCatalogScan(null).catch((err) => {
+                pushToast({
+                  title: '启动图鉴扫描失败',
+                  detail: String(err),
+                  tone: 'warning',
+                });
+              });
             }}
             title="全自动扫描星临图志星结次数"
             className="h-7 px-2 rounded-lg bg-sky-500/15 hover:bg-sky-500/25 disabled:opacity-45 border border-sky-500/35 text-sky-700 dark:text-sky-200 text-[11px] font-medium flex items-center gap-1 transition cursor-pointer"
@@ -126,7 +140,10 @@ export const TopLeftCommandCard: React.FC = () => {
       {/* Row 3: 2x2 Primary Mode Switcher (Matches Classic Ergonomics with Modern Polish) */}
       <div className="grid grid-cols-2 gap-1.5 flex-1 min-h-0">
         {navItems.map((item) => {
-          const active = navSection === item.id;
+          const active =
+            item.id === 'routes'
+              ? navSection === 'routes' || navSection === 'favorites'
+              : navSection === item.id;
           return (
             <button
               key={item.id}
@@ -163,3 +180,5 @@ export const TopLeftCommandCard: React.FC = () => {
     </section>
   );
 };
+
+export const TopLeftCommandCard = React.memo(TopLeftCommandCardImpl);

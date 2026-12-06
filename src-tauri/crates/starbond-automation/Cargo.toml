@@ -3,6 +3,9 @@ name = "starbond-automation"
 version.workspace = true
 edition.workspace = true
 
+[features]
+shiny-world3d-always = []
+
 [dependencies]
 anyhow.workspace = true
 base64.workspace = true

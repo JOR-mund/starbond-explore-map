@@ -2,9 +2,13 @@ use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
+mod bounds_policy;
+pub use bounds_policy::*;
+
 pub const EXPECTED_WIDTH: i32 = 1920;
 pub const EXPECTED_HEIGHT: i32 = 1080;
 pub const MIN_SIXTEEN_UNITS: i32 = 50; // 800x450
+pub const MAX_SIXTEEN_UNITS: i32 = 320; // 5120x2880 (up to 5K UHD)
 
 #[derive(Debug, Error)]
 pub enum Win32Error {
@@ -58,7 +62,7 @@ pub struct SnapLayout {
     pub game_client: Rect,
 }
 
-#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LFrameLayout {
     pub companion_outer: Rect,
@@ -75,6 +79,26 @@ pub struct WindowRgnDiagnostic {
     pub bounding_box: Option<Rect>,
     pub rect_count: usize,
     pub rects: Vec<Rect>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ElevationStatus {
+    pub app_elevated: bool,
+    pub game_running: bool,
+    pub game_elevated: Option<bool>,
+    pub needs_elevation: bool,
+}
+
+impl ElevationStatus {
+    pub fn new(app_elevated: bool, game_running: bool, game_elevated: Option<bool>) -> Self {
+        Self {
+            app_elevated,
+            game_running,
+            game_elevated,
+            needs_elevation: !app_elevated,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -137,7 +161,7 @@ pub fn compute_l_frame_layout(
 ) -> Result<LFrameLayout, String> {
     let max_game_w = companion_outer.width - min_left_w - game_frame_w;
     let max_game_h = companion_outer.height - min_top_h - game_frame_h;
-    let units = (EXPECTED_WIDTH / 16)
+    let units = MAX_SIXTEEN_UNITS
         .min(max_game_w / 16)
         .min(max_game_h / 9);
     if units < MIN_SIXTEEN_UNITS {
@@ -184,7 +208,7 @@ pub fn compute_snap_dock_layout(
 ) -> Result<SnapLayout, String> {
     let max_game_w = work_area.width - min_companion_w - game_frame_w;
     let max_game_h = work_area.height - game_frame_h;
-    let units = (EXPECTED_WIDTH / 16)
+    let units = MAX_SIXTEEN_UNITS
         .min(max_game_w / 16)
         .min(max_game_h / 9);
     if units < MIN_SIXTEEN_UNITS {
@@ -322,42 +346,400 @@ impl WindowMinimizeLink {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HotkeySpec {
+    pub alt: bool,
+    pub ctrl: bool,
+    pub shift: bool,
+    pub vk: i32,
+}
+
+/// Returns `true` when `spec` targets a mouse button (`MouseMiddle`, `Mouse4`, `Mouse5`)
+/// that must be observed via `GetAsyncKeyState` polling rather than `RegisterHotKey`.
+pub fn is_mouse_hotkey(spec: HotkeySpec) -> bool {
+    matches!(spec.vk, 0x04 | 0x05 | 0x06)
+}
+
+fn canonical_vk_name(vk: i32) -> Option<String> {
+    match vk {
+        0x70..=0x87 => Some(format!("F{}", vk - 0x70 + 1)),
+        0x41..=0x5A | 0x30..=0x39 => Some((vk as u8 as char).to_string()),
+        0x60..=0x69 => Some(format!("Numpad{}", vk - 0x60)),
+        0x6A => Some("NumpadMultiply".into()),
+        0x6B => Some("NumpadAdd".into()),
+        0x6D => Some("NumpadSubtract".into()),
+        0x6E => Some("NumpadDecimal".into()),
+        0x6F => Some("NumpadDivide".into()),
+        0xC0 => Some("Backquote".into()),
+        0xBD => Some("Minus".into()),
+        0xBB => Some("Equal".into()),
+        0xDB => Some("BracketLeft".into()),
+        0xDD => Some("BracketRight".into()),
+        0xDC => Some("Backslash".into()),
+        0xBA => Some("Semicolon".into()),
+        0xDE => Some("Quote".into()),
+        0xBC => Some("Comma".into()),
+        0xBE => Some("Period".into()),
+        0xBF => Some("Slash".into()),
+        0x20 => Some("Space".into()),
+        0x09 => Some("Tab".into()),
+        0x0D => Some("Enter".into()),
+        0x1B => Some("Esc".into()),
+        0x2D => Some("Insert".into()),
+        0x2E => Some("Delete".into()),
+        0x24 => Some("Home".into()),
+        0x23 => Some("End".into()),
+        0x21 => Some("PageUp".into()),
+        0x22 => Some("PageDown".into()),
+        0x26 => Some("Up".into()),
+        0x28 => Some("Down".into()),
+        0x25 => Some("Left".into()),
+        0x27 => Some("Right".into()),
+        0x05 => Some("Mouse4".into()),
+        0x06 => Some("Mouse5".into()),
+        0x04 => Some("MouseMiddle".into()),
+        _ => None,
+    }
+}
+
+/// Parse an accelerator string such as `"Alt+M"`, `"F7"`, `"Ctrl+Shift+Backquote"`,
+/// `"Numpad1"`, or `"Mouse4"` into a Windows virtual-key + modifier specification.
+/// Returns `None` for `"disabled"` / `"none"` / empty / multi-key / invalid input.
+pub fn parse_hotkey_spec(spec: &str) -> Option<HotkeySpec> {
+    let trimmed = spec.trim();
+    if trimmed.is_empty()
+        || trimmed.eq_ignore_ascii_case("disabled")
+        || trimmed.eq_ignore_ascii_case("none")
+    {
+        return None;
+    }
+
+    let mut alt = false;
+    let mut ctrl = false;
+    let mut shift = false;
+    let mut key_token: Option<&str> = None;
+
+    for raw in trimmed.split('+') {
+        let token = raw.trim();
+        if token.is_empty() {
+            return None;
+        }
+        let lower = token.to_ascii_lowercase();
+        match lower.as_str() {
+            "alt" => alt = true,
+            "ctrl" | "control" | "cmdorcontrol" | "cmdorctrl" => ctrl = true,
+            "shift" => shift = true,
+            _ => {
+                if key_token.is_some() {
+                    return None;
+                }
+                key_token = Some(token);
+            }
+        }
+    }
+
+    let key = key_token?.trim();
+    let upper = key.to_ascii_uppercase();
+    let vk: i32 = if let Some(num) = upper
+        .strip_prefix('F')
+        .filter(|s| !s.is_empty() && !s.starts_with('0'))
+        .and_then(|s| s.parse::<u32>().ok())
+    {
+        if (1..=24).contains(&num) {
+            0x70 + (num as i32 - 1) // VK_F1 = 0x70
+        } else {
+            return None;
+        }
+    } else if let Some(num) = upper
+        .strip_prefix("NUMPAD")
+        .and_then(|s| (s.len() == 1).then(|| s.as_bytes()[0]))
+        .filter(|b| b.is_ascii_digit())
+    {
+        0x60 + (num - b'0') as i32
+    } else if let Some(ch) = upper
+        .strip_prefix("KEY")
+        .and_then(|s| (s.len() == 1).then(|| s.as_bytes()[0]))
+        .filter(|b| b.is_ascii_uppercase())
+    {
+        ch as i32
+    } else if let Some(ch) = upper
+        .strip_prefix("DIGIT")
+        .and_then(|s| (s.len() == 1).then(|| s.as_bytes()[0]))
+        .filter(|b| b.is_ascii_digit())
+    {
+        ch as i32
+    } else if upper.len() == 1 {
+        match upper.as_bytes()[0] {
+            ch @ (b'A'..=b'Z' | b'0'..=b'9') => ch as i32,
+            b'`' | b'~' => 0xC0,
+            b'-' => 0xBD,
+            b'=' => 0xBB,
+            b'[' => 0xDB,
+            b']' => 0xDD,
+            b'\\' => 0xDC,
+            b';' => 0xBA,
+            b'\'' => 0xDE,
+            b',' => 0xBC,
+            b'.' => 0xBE,
+            b'/' => 0xBF,
+            _ => return None,
+        }
+    } else {
+        match upper.as_str() {
+            // Numpad operators
+            "NUMPADMULTIPLY" => 0x6A,
+            "NUMPADADD" => 0x6B,
+            "NUMPADSUBTRACT" => 0x6D,
+            "NUMPADDECIMAL" => 0x6E,
+            "NUMPADDIVIDE" => 0x6F,
+            // OEM / Punctuation
+            "BACKQUOTE" => 0xC0,
+            "MINUS" => 0xBD,
+            "EQUAL" => 0xBB,
+            "BRACKETLEFT" => 0xDB,
+            "BRACKETRIGHT" => 0xDD,
+            "BACKSLASH" => 0xDC,
+            "SEMICOLON" => 0xBA,
+            "QUOTE" => 0xDE,
+            "COMMA" => 0xBC,
+            "PERIOD" => 0xBE,
+            "SLASH" => 0xBF,
+            // Navigation / Control
+            "SPACE" => 0x20,
+            "TAB" => 0x09,
+            "ENTER" | "RETURN" => 0x0D,
+            "ESC" | "ESCAPE" => 0x1B,
+            "INSERT" | "INS" => 0x2D,
+            "DELETE" | "DEL" => 0x2E,
+            "HOME" => 0x24,
+            "END" => 0x23,
+            "PAGEUP" => 0x21,
+            "PAGEDOWN" => 0x22,
+            "UP" | "ARROWUP" => 0x26,
+            "DOWN" | "ARROWDOWN" => 0x28,
+            "LEFT" | "ARROWLEFT" => 0x25,
+            "RIGHT" | "ARROWRIGHT" => 0x27,
+            // Mouse buttons
+            "MOUSE4" | "XBUTTON1" => 0x05,
+            "MOUSE5" | "XBUTTON2" => 0x06,
+            "MOUSEMIDDLE" | "MIDDLECLICK" => 0x04,
+            _ => return None,
+        }
+    };
+
+    Some(HotkeySpec {
+        alt,
+        ctrl,
+        shift,
+        vk,
+    })
+}
+
+/// Validate and normalize a user-supplied hotkey string into canonical `Ctrl+Alt+Shift+<Key>` form.
+/// `"disabled"` / `"none"` / `""` normalize to `"disabled"`. Rejects bare `Esc`.
+pub fn canonicalize_hotkey_spec(spec: &str) -> Result<String, String> {
+    let trimmed = spec.trim();
+    if trimmed.is_empty()
+        || trimmed.eq_ignore_ascii_case("disabled")
+        || trimmed.eq_ignore_ascii_case("none")
+    {
+        return Ok("disabled".into());
+    }
+
+    let parsed =
+        parse_hotkey_spec(trimmed).ok_or_else(|| format!("不支持的快捷键格式：{trimmed}"))?;
+
+    if parsed.vk == 0x1B && !parsed.ctrl && !parsed.alt && !parsed.shift {
+        return Err("不能单独使用 Esc 作为快捷键，请改用其他按键或搭配修饰键".into());
+    }
+
+    let key_name = canonical_vk_name(parsed.vk)
+        .ok_or_else(|| format!("不支持的按键代码：0x{:02X}", parsed.vk))?;
+
+    let mut parts: Vec<&str> = Vec::with_capacity(4);
+    if parsed.ctrl {
+        parts.push("Ctrl");
+    }
+    if parsed.alt {
+        parts.push("Alt");
+    }
+    if parsed.shift {
+        parts.push("Shift");
+    }
+    parts.push(&key_name);
+    Ok(parts.join("+"))
+}
+
+/// Convert a hotkey string into a Tauri `global_shortcut` accelerator string.
+/// Returns `None` for `"disabled"`, invalid inputs, or mouse buttons (`Mouse4`/`Mouse5`/`MouseMiddle`)
+/// which are handled directly via `GetAsyncKeyState` polling.
+pub fn tauri_shortcut_str(canonical: &str) -> Option<String> {
+    let normalized = canonicalize_hotkey_spec(canonical).ok()?;
+    if normalized == "disabled" {
+        return None;
+    }
+    let spec = parse_hotkey_spec(&normalized)?;
+    if is_mouse_hotkey(spec) {
+        return None;
+    }
+    Some(normalized)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RunProcessResult {
+    Exited(u32),
+    CancelledByUser,
+    Failed(String),
+}
+
+/// Parse `--wait-pid <pid>` or `--wait-pid=<pid>` from process arguments.
+/// Returns `None` if absent, malformed, or `0`.
+pub fn parse_wait_pid_arg<I, S>(args: I) -> Option<u32>
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<str>,
+{
+    let mut iter = args.into_iter();
+    while let Some(arg) = iter.next() {
+        let s = arg.as_ref();
+        if let Some(val) = s.strip_prefix("--wait-pid=") {
+            if let Ok(pid) = val.trim().parse::<u32>() {
+                if pid > 0 {
+                    return Some(pid);
+                }
+            }
+        } else if s == "--wait-pid" {
+            if let Some(next) = iter.next() {
+                if let Ok(pid) = next.as_ref().trim().parse::<u32>() {
+                    if pid > 0 {
+                        return Some(pid);
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Returns true only for Starbond Atlas's own main / overlay window titles,
+/// strictly rejecting File Explorer folder titles such as `星原探索地图-3.1.2-Windows-x64`.
+pub fn is_companion_window_title(title: &str) -> bool {
+    let trimmed = title.trim();
+    trimmed.contains("Starbond Atlas")
+        || trimmed.starts_with("星原探索地图 ·")
+        || trimmed.contains("悬浮辅助地图")
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+fn should_use_async_window_pos(target_pid: u32, current_pid: u32) -> bool {
+    target_pid != 0 && target_pid != current_pid
+}
+
 #[cfg(windows)]
 mod imp {
     use super::*;
     use std::ffi::OsString;
-    use std::os::windows::ffi::OsStringExt;
-    use windows::core::BOOL;
-    use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+    use std::os::windows::ffi::{OsStrExt, OsStringExt};
+    use windows::core::{BOOL, PCWSTR, w};
+    use windows::Win32::Foundation::{
+        CloseHandle, ERROR_ACCESS_DENIED, ERROR_ALREADY_EXISTS, GetLastError, HANDLE, HWND, LPARAM,
+        LRESULT, POINT, RECT, S_FALSE, S_OK, WPARAM,
+    };
     use windows::Win32::Graphics::Gdi::{
         ClientToScreen, CombineRgn, CreateRectRgn, DeleteObject, GetMonitorInfoW, GetRegionData,
         GetWindowRgn, GetWindowRgnBox, HRGN, MONITOR_DEFAULTTONEAREST, MONITORINFO,
-        MonitorFromWindow, RGN_OR, RGNDATA, RGNDATAHEADER, SetWindowRgn,
+        MonitorFromWindow, RGN_ERROR, RGN_OR, RGNDATA, RGNDATAHEADER, SetWindowRgn,
+    };
+    use windows::Win32::Security::{
+        GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation,
     };
     use windows::Win32::System::Com::{
-        CLSCTX_ALL, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx,
+        CLSCTX_ALL, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx, CoUninitialize,
     };
     use windows::Win32::System::Diagnostics::ToolHelp::{
         CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW,
         TH32CS_SNAPPROCESS,
+    };
+    use windows::Win32::System::Threading::{
+        CreateMutexW, GetCurrentProcess, GetExitCodeProcess, INFINITE, OpenProcess,
+        OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
+        WaitForSingleObject,
     };
     use windows::Win32::UI::Input::KeyboardAndMouse::{
         GetAsyncKeyState, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBD_EVENT_FLAGS,
         KEYBDINPUT, KEYEVENTF_KEYUP, KEYEVENTF_SCANCODE, MAPVK_VK_TO_VSC, MOUSE_EVENT_FLAGS,
         MOUSEEVENTF_ABSOLUTE, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MOVE,
         MOUSEEVENTF_MOVE_NOCOALESCE, MOUSEEVENTF_VIRTUALDESK, MOUSEEVENTF_WHEEL, MOUSEINPUT,
-        MapVirtualKeyW, SendInput, VK_F8, VK_LBUTTON,
+        MapVirtualKeyW, SendInput, VK_CONTROL, VK_F8, VK_LBUTTON, VK_MENU, VK_SHIFT,
     };
-    use windows::Win32::UI::Shell::{IVirtualDesktopManager, VirtualDesktopManager};
+    use windows::Win32::UI::Shell::{
+        IVirtualDesktopManager, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW, ShellExecuteExW,
+        ShellExecuteW, VirtualDesktopManager,
+    };
     use windows::Win32::UI::WindowsAndMessaging::{
         EnumWindows, GA_ROOT, GW_HWNDNEXT, GWL_EXSTYLE, GetAncestor, GetClientRect, GetClipCursor,
         GetForegroundWindow, GetParent, GetSystemMetrics, GetWindow, GetWindowLongW,
-        GetWindowRect, GetWindowThreadProcessId, IsIconic, IsWindowVisible, IsZoomed,
-        SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN,
-        SMTO_ABORTIFHUNG, SMTO_BLOCK, SW_SHOWMINNOACTIVE, SW_SHOWNOACTIVATE, SWP_NOACTIVATE,
+        GetWindowPlacement, GetWindowRect, GetWindowTextW, GetWindowThreadProcessId, IDOK,
+        IsIconic, IsWindowVisible, IsZoomed, MB_ICONERROR, MB_ICONINFORMATION, MB_OK, MB_OKCANCEL,
+        MB_SETFOREGROUND, MB_TOPMOST, MessageBoxW, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN,
+        SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SMTO_ABORTIFHUNG, SMTO_BLOCK, SW_RESTORE,
+        SW_SHOWMINNOACTIVE, SW_SHOWNOACTIVATE, SW_SHOWNORMAL, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE,
         SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER, SendMessageTimeoutW,
-        SetForegroundWindow, SetWindowPos, ShowWindowAsync, WS_EX_TOPMOST, WindowFromPoint,
+        SetForegroundWindow, SetWindowPlacement, SetWindowPos, ShowWindow, ShowWindowAsync,
+        WINDOWPLACEMENT, WS_EX_TOPMOST, WindowFromPoint,
     };
+
+    /// RAII STA COM apartment initializer for Shell APIs (`ShellExecuteExW`, `IVirtualDesktopManager`).
+    /// Only calls `CoUninitialize` when `CoInitializeEx` returned `S_OK` or `S_FALSE`.
+    struct StaComGuard {
+        should_uninit: bool,
+    }
+
+    impl StaComGuard {
+        fn enter() -> Self {
+            let hr = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+            Self {
+                should_uninit: hr == S_OK || hr == S_FALSE,
+            }
+        }
+    }
+
+    impl Drop for StaComGuard {
+        fn drop(&mut self) {
+            if self.should_uninit {
+                unsafe {
+                    CoUninitialize();
+                }
+            }
+        }
+    }
+
+    fn is_external_process_window(hwnd: HWND) -> bool {
+        if hwnd.0.is_null() {
+            return false;
+        }
+        let mut pid = 0u32;
+        let tid = unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
+        tid != 0 && should_use_async_window_pos(pid, std::process::id())
+    }
+
+    fn is_hwnd_responsive(hwnd: HWND) -> bool {
+        if hwnd.0.is_null() {
+            return false;
+        }
+        let mut ignored = 0usize;
+        unsafe {
+            SendMessageTimeoutW(
+                hwnd,
+                0,
+                WPARAM(0),
+                LPARAM(0),
+                SMTO_BLOCK | SMTO_ABORTIFHUNG,
+                180,
+                Some(&mut ignored),
+            ) != LRESULT(0)
+        }
+    }
 
     #[derive(Debug, Clone)]
     pub struct GameWindowHandle {
@@ -391,15 +773,42 @@ mod imp {
             self.owns_window() && unsafe { IsZoomed(self.hwnd()).as_bool() }
         }
 
+        pub fn monitor_rect(&self) -> Option<Rect> {
+            if !self.owns_window() {
+                return None;
+            }
+            monitor_rect_for_hwnd(self.id.hwnd)
+        }
+
+        pub fn is_borderless_fullscreen(&self) -> bool {
+            if !self.owns_window() || self.is_minimized() == Some(true) {
+                return false;
+            }
+            let Some((outer, client)) = read_window_rects(self.hwnd()) else {
+                return false;
+            };
+            let Some(mon_rect) = self.monitor_rect() else {
+                return false;
+            };
+            is_borderless_fullscreen_rect(outer, client, mon_rect)
+        }
+
+        pub fn is_maximized_or_borderless_fullscreen(&self) -> bool {
+            self.is_maximized() || self.is_borderless_fullscreen()
+        }
+
         pub fn ensure_docked_bounds(&self) -> bool {
             let Some(target) = self.docked_outer else {
                 return false;
             };
-            if !self.owns_window() || self.is_minimized() == Some(true) || self.is_maximized() {
+            if !self.owns_window()
+                || self.is_minimized() == Some(true)
+                || self.is_maximized_or_borderless_fullscreen()
+            {
                 return false;
             }
             if let Some((outer, _)) = read_window_rects(self.hwnd()) {
-                if outer != target {
+                if !rects_within_tolerance(outer, target, 2) {
                     return self.set_bounds(target);
                 }
             }
@@ -407,44 +816,16 @@ mod imp {
         }
 
         pub fn is_responsive(&self) -> bool {
-            let mut ignored = 0usize;
-            unsafe {
-                SendMessageTimeoutW(
-                    self.hwnd(),
-                    0,
-                    WPARAM(0),
-                    LPARAM(0),
-                    SMTO_BLOCK | SMTO_ABORTIFHUNG,
-                    180,
-                    Some(&mut ignored),
-                ) != LRESULT(0)
-            }
+            is_hwnd_responsive(self.hwnd())
         }
 
         pub fn work_area(&self) -> Rect {
-            unsafe {
-                let mon = MonitorFromWindow(self.hwnd(), MONITOR_DEFAULTTONEAREST);
-                let mut info = MONITORINFO {
-                    cbSize: std::mem::size_of::<MONITORINFO>() as u32,
-                    ..Default::default()
-                };
-                if GetMonitorInfoW(mon, &mut info).as_bool() {
-                    let r = info.rcWork;
-                    Rect {
-                        x: r.left,
-                        y: r.top,
-                        width: r.right - r.left,
-                        height: r.bottom - r.top,
-                    }
-                } else {
-                    Rect {
-                        x: 0,
-                        y: 0,
-                        width: 1920,
-                        height: 1040,
-                    }
-                }
-            }
+            work_area_for_hwnd(self.id.hwnd).unwrap_or(Rect {
+                x: 0,
+                y: 0,
+                width: 1920,
+                height: 1040,
+            })
         }
 
         pub fn read_bounds(&self) -> Result<(Rect, Rect), String> {
@@ -456,23 +837,16 @@ mod imp {
             }
             let (outer, client) = read_window_rects(self.hwnd())
                 .ok_or_else(|| "无法读取游戏窗口坐标。".to_string())?;
-            if client.width >= MIN_SIXTEEN_UNITS * 16
-                && client.height >= MIN_SIXTEEN_UNITS * 9
-                && (client.width * 9 - client.height * 16).abs() <= 16
-                && outer.contains_rect(client)
-            {
-                Ok((outer, client))
-            } else {
-                Err(format!(
-                    "游戏客户区为 {}×{}，请使用至少 800×450 的 16:9 窗口或无边框窗口模式。",
-                    client.width, client.height
-                ))
-            }
+            validate_capture_client_rect(outer, client).map(|()| (outer, client))
         }
 
         pub fn set_bounds(&self, target: Rect) -> bool {
             if !self.owns_window() || !self.is_responsive() {
                 return false;
+            }
+            let mut flags = SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER;
+            if is_external_process_window(self.hwnd()) {
+                flags |= SWP_ASYNCWINDOWPOS;
             }
             unsafe {
                 SetWindowPos(
@@ -482,25 +856,33 @@ mod imp {
                     target.y,
                     target.width,
                     target.height,
-                    SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER,
+                    flags,
                 )
                 .is_ok()
             }
         }
 
         pub fn snap_dock(&mut self, min_companion_w: i32) -> Result<SnapLayout, String> {
-            if unsafe { IsZoomed(self.hwnd()).as_bool() } {
-                return Err("游戏处于最大化状态，请先切为 16:9 窗口模式后再停靠。".into());
+            if self.is_maximized_or_borderless_fullscreen() {
+                return Err("游戏处于最大化或无边框全屏状态，请先切为 16:9 窗口模式后再停靠。".into());
             }
             let (outer, client) = self.read_bounds()?;
             let frame_w = outer.width - client.width;
             let frame_h = outer.height - client.height;
             let work = self.work_area();
             let layout = compute_snap_dock_layout(work, frame_w, frame_h, min_companion_w)?;
+            let prev_original = self.original_outer;
+            let prev_docked = self.docked_outer;
             if self.original_outer.is_none() {
                 self.original_outer = Some(outer);
             }
             if outer != layout.game_outer && !self.set_bounds(layout.game_outer) {
+                rollback_dock_state(
+                    &mut self.original_outer,
+                    &mut self.docked_outer,
+                    prev_original,
+                    prev_docked,
+                );
                 return Err("游戏窗口拒绝调整大小，已保持独立模式。".into());
             }
             self.docked_outer = Some(layout.game_outer);
@@ -513,35 +895,126 @@ mod imp {
             min_left_w: i32,
             min_top_h: i32,
         ) -> Result<LFrameLayout, String> {
-            if self.is_minimized() == Some(true) {
-                let _ = self.set_minimized(false);
-                std::thread::sleep(std::time::Duration::from_millis(120));
+            if let Some(explicit) = companion_outer {
+                // Reject minimized/sentinel or too-small host bounds FIRST before inspecting or
+                // mutating the game window.
+                let _ = validate_explicit_companion_outer(explicit, min_left_w, min_top_h)?;
+                if self.is_minimized() == Some(true) {
+                    return Err("游戏窗口已最小化，跳过 L 型重停靠。".into());
+                }
+            } else {
+                if self.is_maximized_or_borderless_fullscreen() {
+                    return Err("游戏处于最大化或无边框全屏状态，请先切为 16:9 窗口模式后再停靠。".into());
+                }
+                if self.is_minimized() == Some(true) {
+                    let _ = self.set_minimized(false);
+                    std::thread::sleep(std::time::Duration::from_millis(120));
+                }
             }
-            if unsafe { IsZoomed(self.hwnd()).as_bool() } {
-                return Err("游戏处于最大化状态，请先切为 16:9 窗口模式后再停靠。".into());
+            if self.is_maximized_or_borderless_fullscreen() {
+                return Err("游戏处于最大化或无边框全屏状态，请先切为 16:9 窗口模式后再停靠。".into());
             }
             let (outer, client) = self.read_bounds()?;
             let frame_w = outer.width - client.width;
             let frame_h = outer.height - client.height;
             let host_bounds = companion_outer.unwrap_or_else(|| self.work_area());
             let layout = compute_l_frame_layout(host_bounds, frame_w, frame_h, min_left_w, min_top_h)?;
+            let prev_original = self.original_outer;
+            let prev_docked = self.docked_outer;
             if self.original_outer.is_none() {
                 self.original_outer = Some(outer);
             }
             if outer != layout.game_outer && !self.set_bounds(layout.game_outer) {
+                rollback_dock_state(
+                    &mut self.original_outer,
+                    &mut self.docked_outer,
+                    prev_original,
+                    prev_docked,
+                );
                 return Err("游戏窗口拒绝调整大小，已保持独立模式。".into());
             }
-            self.docked_outer = Some(layout.game_outer);
-            Ok(layout)
+            std::thread::sleep(std::time::Duration::from_millis(35));
+            let Some((actual_outer, actual_client)) = read_window_rects(self.hwnd()) else {
+                rollback_dock_state(
+                    &mut self.original_outer,
+                    &mut self.docked_outer,
+                    prev_original,
+                    prev_docked,
+                );
+                return Err("无法读取停靠后的游戏窗口坐标。".into());
+            };
+            let final_layout = match reconcile_docked_l_frame_layout_ex(
+                layout.companion_outer,
+                layout,
+                actual_outer,
+                actual_client,
+                min_left_w,
+                min_top_h,
+                companion_outer.is_none(),
+            ) {
+                Ok(reconciled) => reconciled,
+                Err(msg) => {
+                    if outer != actual_outer {
+                        let _ = self.set_bounds(outer);
+                    }
+                    rollback_dock_state(
+                        &mut self.original_outer,
+                        &mut self.docked_outer,
+                        prev_original,
+                        prev_docked,
+                    );
+                    return Err(msg);
+                }
+            };
+            if !rects_within_tolerance(actual_outer, final_layout.game_outer, 2)
+                && !self.set_bounds(final_layout.game_outer)
+            {
+                if outer != actual_outer {
+                    let _ = self.set_bounds(outer);
+                }
+                rollback_dock_state(
+                    &mut self.original_outer,
+                    &mut self.docked_outer,
+                    prev_original,
+                    prev_docked,
+                );
+                return Err("游戏窗口拒绝精调停靠位置，已保持原状态。".into());
+            }
+            self.docked_outer = Some(final_layout.game_outer);
+            Ok(final_layout)
         }
 
         pub fn restore(&mut self) {
-            if let Some(orig) = self.original_outer.take() {
-                if self.docked_outer.is_some() {
-                    let _ = self.set_bounds(orig);
-                }
+            let orig = self.original_outer.take();
+            let was_docked = self.docked_outer.take().is_some();
+            let Some(orig) = orig else {
+                return;
+            };
+            if !was_docked || !self.owns_window() {
+                return;
             }
-            self.docked_outer = None;
+            if self.is_maximized() || self.is_borderless_fullscreen() {
+                return;
+            }
+            if self.is_minimized() == Some(true) {
+                let mut wp = WINDOWPLACEMENT {
+                    length: std::mem::size_of::<WINDOWPLACEMENT>() as u32,
+                    ..Default::default()
+                };
+                unsafe {
+                    if GetWindowPlacement(self.hwnd(), &mut wp).is_ok() {
+                        wp.rcNormalPosition = RECT {
+                            left: orig.x,
+                            top: orig.y,
+                            right: orig.right(),
+                            bottom: orig.bottom(),
+                        };
+                        let _ = SetWindowPlacement(self.hwnd(), &wp);
+                    }
+                }
+                return;
+            }
+            let _ = self.set_bounds(orig);
         }
 
         pub fn set_minimized(&self, minimized: bool) -> bool {
@@ -726,37 +1199,136 @@ mod imp {
         }
 
         pub fn move_companion_to_game_desktop(&self, companion_hwnd: isize) -> bool {
-            unsafe {
-                let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
-                let Ok(mgr): windows::core::Result<IVirtualDesktopManager> =
-                    CoCreateInstance(&VirtualDesktopManager, None, CLSCTX_ALL)
-                else {
-                    return false;
-                };
-                let Ok(desktop_id) = mgr.GetWindowDesktopId(self.hwnd()) else {
-                    return false;
-                };
-                mgr.MoveWindowToDesktop(
-                    HWND(companion_hwnd as *mut core::ffi::c_void),
-                    &desktop_id,
-                )
-                .is_ok()
+            let _com_guard = StaComGuard::enter();
+            // Scope COM interface inside a dedicated block so `IVirtualDesktopManager`
+            // is strictly released BEFORE `StaComGuard::drop` calls `CoUninitialize()`.
+            let moved = unsafe {
+                match CoCreateInstance::<_, IVirtualDesktopManager>(
+                    &VirtualDesktopManager,
+                    None,
+                    CLSCTX_ALL,
+                ) {
+                    Ok(mgr) => match mgr.GetWindowDesktopId(self.hwnd()) {
+                        Ok(desktop_id) => mgr
+                            .MoveWindowToDesktop(
+                                HWND(companion_hwnd as *mut core::ffi::c_void),
+                                &desktop_id,
+                            )
+                            .is_ok(),
+                        Err(_) => false,
+                    },
+                    Err(_) => false,
+                }
+            };
+            moved
+        }
+    }
+
+    pub fn monitor_rect_for_hwnd(hwnd: isize) -> Option<Rect> {
+        if hwnd == 0 {
+            return None;
+        }
+        unsafe {
+            let mon = MonitorFromWindow(
+                HWND(hwnd as *mut core::ffi::c_void),
+                MONITOR_DEFAULTTONEAREST,
+            );
+            let mut info = MONITORINFO {
+                cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+                ..Default::default()
+            };
+            if GetMonitorInfoW(mon, &mut info).as_bool() {
+                let r = info.rcMonitor;
+                Some(Rect {
+                    x: r.left,
+                    y: r.top,
+                    width: r.right - r.left,
+                    height: r.bottom - r.top,
+                })
+            } else {
+                None
             }
         }
     }
 
+    pub fn work_area_for_hwnd(hwnd: isize) -> Option<Rect> {
+        if hwnd == 0 {
+            return None;
+        }
+        unsafe {
+            let mon = MonitorFromWindow(
+                HWND(hwnd as *mut core::ffi::c_void),
+                MONITOR_DEFAULTTONEAREST,
+            );
+            let mut info = MONITORINFO {
+                cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+                ..Default::default()
+            };
+            if GetMonitorInfoW(mon, &mut info).as_bool() {
+                let r = info.rcWork;
+                Some(Rect {
+                    x: r.left,
+                    y: r.top,
+                    width: r.right - r.left,
+                    height: r.bottom - r.top,
+                })
+            } else {
+                None
+            }
+        }
+    }
+
+    pub fn set_window_bounds_noactivate(hwnd: isize, target: Rect) -> bool {
+        if hwnd == 0 || target.width <= 0 || target.height <= 0 {
+            return false;
+        }
+        let h = HWND(hwnd as *mut core::ffi::c_void);
+        let mut flags = SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER;
+        if is_external_process_window(h) {
+            if !is_hwnd_responsive(h) {
+                return false;
+            }
+            flags |= SWP_ASYNCWINDOWPOS;
+        }
+        unsafe {
+            SetWindowPos(
+                h,
+                None,
+                target.x,
+                target.y,
+                target.width,
+                target.height,
+                flags,
+            )
+            .is_ok()
+        }
+    }
+
     pub fn apply_l_frame_cutout(hwnd: isize, width: i32, height: i32, left_w: i32, top_h: i32) {
+        if hwnd == 0 {
+            return;
+        }
         if width <= 0 || height <= 0 || left_w <= 0 || top_h <= 0 || left_w >= width || top_h >= height {
             clear_window_cutout(hwnd);
             return;
         }
         unsafe {
-            let rgn_top = CreateRectRgn(0, 0, width, top_h);
-            let rgn_left = CreateRectRgn(0, top_h, left_w, height);
+            let rgn_top = RgnGuard(CreateRectRgn(0, 0, width, top_h));
+            let rgn_left = RgnGuard(CreateRectRgn(0, top_h, left_w, height));
             let combined = CreateRectRgn(0, 0, 0, 0);
-            let _ = CombineRgn(Some(combined), Some(rgn_top), Some(rgn_left), RGN_OR);
-            let _ = DeleteObject(rgn_top.into());
-            let _ = DeleteObject(rgn_left.into());
+            if rgn_top.0.is_invalid() || rgn_left.0.is_invalid() || combined.is_invalid() {
+                if !combined.is_invalid() {
+                    let _ = DeleteObject(combined.into());
+                }
+                return;
+            }
+            let combine_res = CombineRgn(Some(combined), Some(rgn_top.0), Some(rgn_left.0), RGN_OR);
+            drop(rgn_top);
+            drop(rgn_left);
+            if combine_res == RGN_ERROR {
+                let _ = DeleteObject(combined.into());
+                return;
+            }
             // Windows takes ownership of `combined` on success
             if SetWindowRgn(HWND(hwnd as *mut core::ffi::c_void), Some(combined), true) == 0 {
                 let _ = DeleteObject(combined.into());
@@ -765,6 +1337,9 @@ mod imp {
     }
 
     pub fn clear_window_cutout(hwnd: isize) {
+        if hwnd == 0 {
+            return;
+        }
         unsafe {
             let _ = SetWindowRgn(HWND(hwnd as *mut core::ffi::c_void), None, true);
         }
@@ -836,19 +1411,31 @@ mod imp {
     }
 
     /// Place `follower` directly behind `leader` in Z-order without activating or moving either window.
+    /// For cross-process target windows, guards responsiveness and uses `SWP_ASYNCWINDOWPOS` so a
+    /// momentary game stutter/shader-compile can never block the Guardian thread or `mode_transition`.
+    /// Same-process companion windows stay synchronous so L-dock Z-order snapping stays flicker-free.
     pub fn place_behind(follower: isize, leader: isize) -> bool {
         if follower == 0 || leader == 0 || follower == leader {
             return false;
         }
+        let follower_h = HWND(follower as *mut core::ffi::c_void);
+        let leader_h = HWND(leader as *mut core::ffi::c_void);
+        let mut flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER;
+        if is_external_process_window(follower_h) {
+            if !is_hwnd_responsive(follower_h) {
+                return false;
+            }
+            flags |= SWP_ASYNCWINDOWPOS;
+        }
         unsafe {
             SetWindowPos(
-                HWND(follower as *mut core::ffi::c_void),
-                Some(HWND(leader as *mut core::ffi::c_void)),
+                follower_h,
+                Some(leader_h),
                 0,
                 0,
                 0,
                 0,
-                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER,
+                flags,
             )
             .is_ok()
         }
@@ -856,6 +1443,32 @@ mod imp {
 
     pub fn is_f8_pressed() -> bool {
         unsafe { (GetAsyncKeyState(VK_F8.0 as i32) as u16 & 0x8000) != 0 }
+    }
+
+    pub fn is_hotkey_pressed(spec: HotkeySpec) -> bool {
+        unsafe {
+            let main_down = (GetAsyncKeyState(spec.vk) as u16 & 0x8000) != 0;
+            if !main_down {
+                return false;
+            }
+            let alt_down = (GetAsyncKeyState(VK_MENU.0 as i32) as u16 & 0x8000) != 0;
+            let ctrl_down = (GetAsyncKeyState(VK_CONTROL.0 as i32) as u16 & 0x8000) != 0;
+            let shift_down = (GetAsyncKeyState(VK_SHIFT.0 as i32) as u16 & 0x8000) != 0;
+            alt_down == spec.alt && ctrl_down == spec.ctrl && shift_down == spec.shift
+        }
+    }
+
+    pub fn bring_window_to_foreground(hwnd: isize) {
+        if hwnd == 0 {
+            return;
+        }
+        let h = HWND(hwnd as *mut core::ffi::c_void);
+        unsafe {
+            if IsIconic(h).as_bool() {
+                let _ = ShowWindow(h, SW_RESTORE);
+            }
+            let _ = SetForegroundWindow(h);
+        }
     }
 
     fn mouse_move_input(ax: i32, ay: i32) -> INPUT {
@@ -1057,6 +1670,7 @@ mod imp {
                 let needed = unsafe { GetRegionData(hrgn_guard.0, 0, None) } as usize;
                 if needed >= hdr_size && needed <= 16 * 1024 * 1024 {
                     let mut buf = vec![0u32; needed.div_ceil(std::mem::size_of::<u32>())];
+                    let buf_byte_len = buf.len().saturating_mul(std::mem::size_of::<u32>());
                     let written = unsafe {
                         GetRegionData(
                             hrgn_guard.0,
@@ -1064,7 +1678,7 @@ mod imp {
                             Some(buf.as_mut_ptr() as *mut RGNDATA),
                         )
                     } as usize;
-                    if written >= hdr_size {
+                    if written >= hdr_size && written <= buf_byte_len {
                         let bytes = unsafe {
                             std::slice::from_raw_parts(buf.as_ptr() as *const u8, written)
                         };
@@ -1075,8 +1689,16 @@ mod imp {
                         let count = header.nCount as usize;
                         rect_count = count;
                         for i in 0..count.min(8) {
-                            let off = hdr_offset + i * rect_size;
-                            if off + rect_size <= written {
+                            let Some(off) = i
+                                .checked_mul(rect_size)
+                                .and_then(|delta| hdr_offset.checked_add(delta))
+                            else {
+                                break;
+                            };
+                            let Some(end) = off.checked_add(rect_size) else {
+                                break;
+                            };
+                            if end <= written {
                                 let r = unsafe {
                                     std::ptr::read_unaligned(bytes.as_ptr().add(off) as *const RECT)
                                 };
@@ -1249,10 +1871,432 @@ mod imp {
             game_directly_behind_companion,
         }
     }
+
+    struct HandleGuard(HANDLE);
+
+    impl Drop for HandleGuard {
+        fn drop(&mut self) {
+            if !self.0.is_invalid() && !self.0.0.is_null() {
+                unsafe {
+                    let _ = CloseHandle(self.0);
+                }
+            }
+        }
+    }
+
+    fn win32_error_code(err: &windows::core::Error) -> u32 {
+        let hr = err.code().0 as u32;
+        if (hr & 0xFFFF_0000) == 0x8007_0000 {
+            hr & 0x0000_FFFF
+        } else {
+            unsafe { GetLastError().0 }
+        }
+    }
+
+    fn is_process_elevated_by_handle(h_proc: HANDLE) -> Result<bool, u32> {
+        let mut token = HANDLE::default();
+        if let Err(err) = unsafe { OpenProcessToken(h_proc, TOKEN_QUERY, &mut token) } {
+            return Err(win32_error_code(&err));
+        }
+        let _token_guard = HandleGuard(token);
+        let mut elevation = TOKEN_ELEVATION::default();
+        let mut ret_len = 0u32;
+        if let Err(err) = unsafe {
+            GetTokenInformation(
+                token,
+                TokenElevation,
+                Some((&mut elevation as *mut TOKEN_ELEVATION).cast()),
+                std::mem::size_of::<TOKEN_ELEVATION>() as u32,
+                &mut ret_len,
+            )
+        } {
+            return Err(win32_error_code(&err));
+        }
+        Ok(elevation.TokenIsElevated != 0)
+    }
+
+    pub fn check_elevation_status(process_name: &str) -> ElevationStatus {
+        let app_elevated =
+            is_process_elevated_by_handle(unsafe { GetCurrentProcess() }).unwrap_or(false);
+        let pids = find_process_pids(process_name);
+        let game_running = !pids.is_empty();
+        let mut game_elevated: Option<bool> = None;
+
+        for pid in pids {
+            match unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) } {
+                Ok(h_proc) => {
+                    let _proc_guard = HandleGuard(h_proc);
+                    match is_process_elevated_by_handle(h_proc) {
+                        Ok(true) => {
+                            game_elevated = Some(true);
+                            break;
+                        }
+                        Ok(false) => {
+                            game_elevated = Some(false);
+                        }
+                        Err(code) if !app_elevated && code == ERROR_ACCESS_DENIED.0 => {
+                            game_elevated = Some(true);
+                            break;
+                        }
+                        Err(_) => {}
+                    }
+                }
+                Err(err) => {
+                    if !app_elevated && win32_error_code(&err) == ERROR_ACCESS_DENIED.0 {
+                        game_elevated = Some(true);
+                        break;
+                    }
+                }
+            }
+        }
+
+        ElevationStatus::new(app_elevated, game_running, game_elevated)
+    }
+
+    /// Wait up to `timeout_ms` for process `pid` to exit.
+    /// Safe no-op if `pid == 0`, matches the current process, or has already exited.
+    pub fn wait_for_pid_exit(pid: u32, timeout_ms: u32) {
+        if pid == 0 || pid == std::process::id() {
+            return;
+        }
+        if let Ok(handle) = unsafe { OpenProcess(PROCESS_SYNCHRONIZE, false, pid) } {
+            let _guard = HandleGuard(handle);
+            unsafe {
+                let _ = WaitForSingleObject(handle, timeout_ms);
+            }
+        }
+    }
+
+    /// Process-lifetime guard backed by a Windows named mutex (`Local\StarbondAtlas_SingleInstance_v1`).
+    /// Releases the handle automatically on `Drop`.
+    pub struct SingleInstanceGuard {
+        _handle: HandleGuard,
+    }
+
+    impl SingleInstanceGuard {
+        pub fn acquire() -> Result<Option<Self>, String> {
+            match unsafe { CreateMutexW(None, false, w!("Local\\StarbondAtlas_SingleInstance_v1")) } {
+                Ok(handle) => {
+                    let last_err = unsafe { GetLastError() };
+                    let guard = HandleGuard(handle);
+                    if last_err == ERROR_ALREADY_EXISTS {
+                        return Ok(None);
+                    }
+                    Ok(Some(Self { _handle: guard }))
+                }
+                Err(err) => {
+                    // If an elevated instance already owns the mutex, a standard-privilege
+                    // CreateMutexW call fails with ERROR_ACCESS_DENIED.
+                    if win32_error_code(&err) == ERROR_ACCESS_DENIED.0 {
+                        return Ok(None);
+                    }
+                    Err(format!("创建单实例互斥锁失败: {err}"))
+                }
+            }
+        }
+    }
+
+    struct CompanionWindowSearch {
+        current_pid: u32,
+        sibling_pids: Vec<u32>,
+        visible_main: Option<HWND>,
+        hidden_main: Option<HWND>,
+        visible_overlay: Option<HWND>,
+    }
+
+    unsafe extern "system" fn enum_companion_window_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
+        let ctx = unsafe { &mut *(lparam.0 as *mut CompanionWindowSearch) };
+        let mut pid = 0u32;
+        let tid = unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
+        if tid == 0 || pid == 0 || pid == ctx.current_pid {
+            return BOOL(1);
+        }
+        if !ctx.sibling_pids.is_empty() && !ctx.sibling_pids.contains(&pid) {
+            return BOOL(1);
+        }
+        let mut buf = [0u16; 256];
+        let len = unsafe { GetWindowTextW(hwnd, &mut buf) };
+        if len <= 0 {
+            return BOOL(1);
+        }
+        let capped = (len as usize).min(buf.len());
+        let title = String::from_utf16_lossy(&buf[..capped]);
+        if !crate::is_companion_window_title(&title) {
+            return BOOL(1);
+        }
+        let is_overlay = title.contains("悬浮");
+        let is_visible = unsafe { IsWindowVisible(hwnd).as_bool() };
+        if !is_overlay && is_visible {
+            ctx.visible_main.get_or_insert(hwnd);
+        } else if !is_overlay {
+            ctx.hidden_main.get_or_insert(hwnd);
+        } else if is_visible {
+            ctx.visible_overlay.get_or_insert(hwnd);
+        }
+        BOOL(1)
+    }
+
+    /// Finds an existing top-level companion window belonging to another Starbond Atlas process
+    /// (verified by executable PID + strict app title match so File Explorer windows are never matched)
+    /// and restores/focuses it.
+    pub fn focus_existing_companion_window() -> bool {
+        let current_pid = std::process::id();
+        let mut sibling_pids = Vec::new();
+        if let Ok(exe) = std::env::current_exe() {
+            if let Some(name) = exe.file_name().and_then(|n| n.to_str()) {
+                sibling_pids.extend(find_process_pids(name));
+            }
+        }
+        for known in ["星原探索地图.exe", "starbond-atlas.exe"] {
+            sibling_pids.extend(find_process_pids(known));
+        }
+        sibling_pids.retain(|&pid| pid != 0 && pid != current_pid);
+        sibling_pids.sort_unstable();
+        sibling_pids.dedup();
+        if sibling_pids.is_empty() {
+            return false;
+        }
+
+        let mut ctx = CompanionWindowSearch {
+            current_pid,
+            sibling_pids,
+            visible_main: None,
+            hidden_main: None,
+            visible_overlay: None,
+        };
+        unsafe {
+            let _ = EnumWindows(
+                Some(enum_companion_window_proc),
+                LPARAM((&mut ctx as *mut CompanionWindowSearch) as isize),
+            );
+        }
+        let Some(target) = ctx.visible_main.or(ctx.hidden_main).or(ctx.visible_overlay) else {
+            return false;
+        };
+        unsafe {
+            if IsIconic(target).as_bool() || !IsWindowVisible(target).as_bool() {
+                let _ = ShowWindow(target, SW_RESTORE);
+            }
+            let fg_ok = SetForegroundWindow(target).as_bool();
+            fg_ok || GetForegroundWindow() == target
+        }
+    }
+
+    pub fn relaunch_as_administrator() -> Result<(), String> {
+        let exe = std::env::current_exe().map_err(|e| format!("无法获取当前程序路径: {e}"))?;
+        let dir = exe
+            .parent()
+            .map(|p| p.to_path_buf())
+            .unwrap_or_else(|| std::path::PathBuf::from("."));
+        let exe_w: Vec<u16> = exe
+            .as_os_str()
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect();
+        let params = format!("--wait-pid {}", std::process::id());
+        let params_w: Vec<u16> = params.encode_utf16().chain(std::iter::once(0)).collect();
+        let dir_w: Vec<u16> = dir
+            .as_os_str()
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect();
+
+        let _com = StaComGuard::enter();
+        let mut sei = SHELLEXECUTEINFOW {
+            cbSize: std::mem::size_of::<SHELLEXECUTEINFOW>() as u32,
+            fMask: 0,
+            lpVerb: w!("runas"),
+            lpFile: PCWSTR(exe_w.as_ptr()),
+            lpParameters: PCWSTR(params_w.as_ptr()),
+            lpDirectory: PCWSTR(dir_w.as_ptr()),
+            nShow: SW_SHOWNORMAL.0,
+            ..Default::default()
+        };
+
+        if let Err(err) = unsafe { ShellExecuteExW(&mut sei) } {
+            let last_err = win32_error_code(&err);
+            if last_err == ERROR_ACCESS_DENIED.0 || last_err == 1223 {
+                return Err("已取消管理员授权，当前保持普通权限运行。".into());
+            }
+            return Err(format!(
+                "以管理员身份重启失败（系统错误 {last_err}）: {err}，请右键程序选择「以管理员身份运行」。"
+            ));
+        }
+        Ok(())
+    }
+
+    pub fn show_message_box(title: &str, message: &str, ok_cancel: bool, is_error: bool) -> bool {
+        let title_w: Vec<u16> = title.encode_utf16().chain(std::iter::once(0)).collect();
+        let message_w: Vec<u16> = message.encode_utf16().chain(std::iter::once(0)).collect();
+        let buttons = if ok_cancel { MB_OKCANCEL } else { MB_OK };
+        let icon = if is_error {
+            MB_ICONERROR
+        } else {
+            MB_ICONINFORMATION
+        };
+        let res = unsafe {
+            MessageBoxW(
+                None,
+                PCWSTR(message_w.as_ptr()),
+                PCWSTR(title_w.as_ptr()),
+                buttons | icon | MB_SETFOREGROUND | MB_TOPMOST,
+            )
+        };
+        res == IDOK
+    }
+
+    pub fn run_executable_and_wait(
+        exe_path: &std::path::Path,
+        args: &str,
+        elevate: bool,
+    ) -> RunProcessResult {
+        let file_w: Vec<u16> = exe_path
+            .as_os_str()
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect();
+        let args_w: Vec<u16> = args.encode_utf16().chain(std::iter::once(0)).collect();
+        let dir_w: Option<Vec<u16>> = exe_path.parent().map(|p| {
+            p.as_os_str()
+                .encode_wide()
+                .chain(std::iter::once(0))
+                .collect()
+        });
+
+        let _com = StaComGuard::enter();
+        let mut sei = SHELLEXECUTEINFOW {
+            cbSize: std::mem::size_of::<SHELLEXECUTEINFOW>() as u32,
+            fMask: SEE_MASK_NOCLOSEPROCESS,
+            lpVerb: if elevate { w!("runas") } else { w!("open") },
+            lpFile: PCWSTR(file_w.as_ptr()),
+            lpParameters: if args.is_empty() {
+                PCWSTR::null()
+            } else {
+                PCWSTR(args_w.as_ptr())
+            },
+            lpDirectory: dir_w
+                .as_ref()
+                .map(|v| PCWSTR(v.as_ptr()))
+                .unwrap_or(PCWSTR::null()),
+            nShow: SW_SHOWNORMAL.0,
+            ..Default::default()
+        };
+
+        let ok = unsafe { ShellExecuteExW(&mut sei) };
+        if let Err(err) = ok {
+            let last_err = win32_error_code(&err);
+            if last_err == 1223 {
+                return RunProcessResult::CancelledByUser;
+            }
+            return RunProcessResult::Failed(format!(
+                "启动安装程序失败（系统错误 {last_err}）: {err}"
+            ));
+        }
+
+        if sei.hProcess.is_invalid() || sei.hProcess.0.is_null() {
+            return RunProcessResult::Exited(0);
+        }
+
+        let _proc_guard = HandleGuard(sei.hProcess);
+        unsafe {
+            let _ = WaitForSingleObject(sei.hProcess, INFINITE);
+            let mut exit_code = 0u32;
+            let _ = GetExitCodeProcess(sei.hProcess, &mut exit_code);
+            RunProcessResult::Exited(exit_code)
+        }
+    }
+
+    pub fn open_url_in_browser(url: &str) {
+        let _com_guard = StaComGuard::enter();
+        let url_w: Vec<u16> = url.encode_utf16().chain(std::iter::once(0)).collect();
+        unsafe {
+            let _ = ShellExecuteW(
+                None,
+                w!("open"),
+                PCWSTR(url_w.as_ptr()),
+                PCWSTR::null(),
+                PCWSTR::null(),
+                SW_SHOWNORMAL,
+            );
+        }
+    }
 }
 
 #[cfg(windows)]
 pub use imp::*;
+
+#[cfg(not(windows))]
+pub fn wait_for_pid_exit(_pid: u32, _timeout_ms: u32) {}
+
+#[cfg(not(windows))]
+pub struct SingleInstanceGuard;
+
+#[cfg(not(windows))]
+impl SingleInstanceGuard {
+    pub fn acquire() -> Result<Option<Self>, String> {
+        Ok(Some(Self))
+    }
+}
+
+#[cfg(not(windows))]
+pub fn focus_existing_companion_window() -> bool {
+    false
+}
+
+#[cfg(not(windows))]
+pub fn show_message_box(_title: &str, _message: &str, _ok_cancel: bool, _is_error: bool) -> bool {
+    false
+}
+
+#[cfg(not(windows))]
+pub fn run_executable_and_wait(
+    _exe_path: &std::path::Path,
+    _args: &str,
+    _elevate: bool,
+) -> RunProcessResult {
+    RunProcessResult::Failed("仅支持 Windows 平台。".into())
+}
+
+#[cfg(not(windows))]
+pub fn open_url_in_browser(_url: &str) {}
+
+#[cfg(not(windows))]
+pub fn is_hotkey_pressed(_spec: HotkeySpec) -> bool {
+    false
+}
+
+#[cfg(not(windows))]
+pub fn bring_window_to_foreground(_hwnd: isize) {}
+
+#[cfg(not(windows))]
+pub fn monitor_rect_for_hwnd(_hwnd: isize) -> Option<Rect> {
+    None
+}
+
+#[cfg(not(windows))]
+pub fn work_area_for_hwnd(_hwnd: isize) -> Option<Rect> {
+    None
+}
+
+#[cfg(not(windows))]
+pub fn set_window_bounds_noactivate(_hwnd: isize, _target: Rect) -> bool {
+    false
+}
+
+#[cfg(not(windows))]
+pub fn check_elevation_status(_process_name: &str) -> ElevationStatus {
+    ElevationStatus {
+        app_elevated: false,
+        game_running: false,
+        game_elevated: None,
+        needs_elevation: false,
+    }
+}
+
+#[cfg(not(windows))]
+pub fn relaunch_as_administrator() -> Result<(), String> {
+    Err("管理员提权重启仅支持 Windows 平台。".into())
+}
 
 #[cfg(not(windows))]
 pub fn collect_win32_diagnostics(
@@ -1450,5 +2494,239 @@ mod tests {
 
         let roundtrip: Win32DesktopDiagnostics = serde_json::from_value(val).unwrap();
         assert_eq!(roundtrip, diag);
+    }
+
+    #[test]
+    fn elevation_status_serializes_camel_case_and_computes_needs_elevation() {
+        let non_admin = ElevationStatus::new(false, true, Some(true));
+        assert!(non_admin.needs_elevation);
+        let val = serde_json::to_value(non_admin).unwrap();
+        assert_eq!(val["appElevated"], false);
+        assert_eq!(val["gameRunning"], true);
+        assert_eq!(val["gameElevated"], true);
+        assert_eq!(val["needsElevation"], true);
+        let decoded: ElevationStatus = serde_json::from_value(val).unwrap();
+        assert_eq!(decoded, non_admin);
+
+        let admin = ElevationStatus::new(true, false, None);
+        assert!(!admin.needs_elevation);
+        let val2 = serde_json::to_value(admin).unwrap();
+        assert_eq!(val2["appElevated"], true);
+        assert_eq!(val2["gameRunning"], false);
+        assert!(val2["gameElevated"].is_null());
+        assert_eq!(val2["needsElevation"], false);
+    }
+
+    #[test]
+    fn parse_hotkey_spec_handles_all_supported_presets_and_disabled() {
+        assert_eq!(
+            parse_hotkey_spec("Alt+M"),
+            Some(HotkeySpec {
+                alt: true,
+                ctrl: false,
+                shift: false,
+                vk: b'M' as i32,
+            })
+        );
+        assert_eq!(
+            parse_hotkey_spec("F7"),
+            Some(HotkeySpec {
+                alt: false,
+                ctrl: false,
+                shift: false,
+                vk: 0x76,
+            })
+        );
+        assert_eq!(
+            parse_hotkey_spec("F6"),
+            Some(HotkeySpec {
+                alt: false,
+                ctrl: false,
+                shift: false,
+                vk: 0x75,
+            })
+        );
+        assert_eq!(
+            parse_hotkey_spec("F9"),
+            Some(HotkeySpec {
+                alt: false,
+                ctrl: false,
+                shift: false,
+                vk: 0x78,
+            })
+        );
+        assert_eq!(
+            parse_hotkey_spec("Alt+G"),
+            Some(HotkeySpec {
+                alt: true,
+                ctrl: false,
+                shift: false,
+                vk: b'G' as i32,
+            })
+        );
+        assert_eq!(parse_hotkey_spec("disabled"), None);
+        assert_eq!(parse_hotkey_spec("None"), None);
+        assert_eq!(parse_hotkey_spec(""), None);
+    }
+
+    #[test]
+    fn parse_hotkey_spec_supports_extended_keys_mouse_buttons_and_rejects_multi_key() {
+        // Mouse buttons
+        let m4 = parse_hotkey_spec("Mouse4").unwrap();
+        assert_eq!(m4, HotkeySpec { alt: false, ctrl: false, shift: false, vk: 0x05 });
+        assert_eq!(parse_hotkey_spec("XButton1"), Some(m4));
+        assert!(is_mouse_hotkey(m4));
+
+        let m5 = parse_hotkey_spec("Alt+Mouse5").unwrap();
+        assert_eq!(m5, HotkeySpec { alt: true, ctrl: false, shift: false, vk: 0x06 });
+        assert_eq!(parse_hotkey_spec("alt + xbutton2"), Some(m5));
+        assert!(is_mouse_hotkey(m5));
+
+        let mm = parse_hotkey_spec("MouseMiddle").unwrap();
+        assert_eq!(mm, HotkeySpec { alt: false, ctrl: false, shift: false, vk: 0x04 });
+        assert_eq!(parse_hotkey_spec("MiddleClick"), Some(mm));
+        assert!(is_mouse_hotkey(mm));
+
+        assert!(!is_mouse_hotkey(parse_hotkey_spec("F7").unwrap()));
+
+        // OEM / punctuation
+        for (input, vk) in [
+            ("Backquote", 0xC0),
+            ("`", 0xC0),
+            ("~", 0xC0),
+            ("Minus", 0xBD),
+            ("-", 0xBD),
+            ("Equal", 0xBB),
+            ("=", 0xBB),
+            ("BracketLeft", 0xDB),
+            ("[", 0xDB),
+            ("BracketRight", 0xDD),
+            ("]", 0xDD),
+            ("Backslash", 0xDC),
+            ("\\", 0xDC),
+            ("Semicolon", 0xBA),
+            (";", 0xBA),
+            ("Quote", 0xDE),
+            ("'", 0xDE),
+            ("Comma", 0xBC),
+            (",", 0xBC),
+            ("Period", 0xBE),
+            (".", 0xBE),
+            ("Slash", 0xBF),
+            ("/", 0xBF),
+        ] {
+            let parsed = parse_hotkey_spec(input).unwrap_or_else(|| panic!("failed on {input}"));
+            assert_eq!(parsed.vk, vk, "vk mismatch for {input}");
+        }
+
+        // Numpad
+        for d in 0..=9 {
+            let s = format!("Numpad{d}");
+            assert_eq!(parse_hotkey_spec(&s).unwrap().vk, 0x60 + d);
+        }
+        assert_eq!(parse_hotkey_spec("NumpadMultiply").unwrap().vk, 0x6A);
+        assert_eq!(parse_hotkey_spec("NumpadAdd").unwrap().vk, 0x6B);
+        assert_eq!(parse_hotkey_spec("NumpadSubtract").unwrap().vk, 0x6D);
+        assert_eq!(parse_hotkey_spec("NumpadDecimal").unwrap().vk, 0x6E);
+        assert_eq!(parse_hotkey_spec("NumpadDivide").unwrap().vk, 0x6F);
+
+        // Arrows, navigation, F1..F24, single letter F
+        assert_eq!(parse_hotkey_spec("ArrowUp").unwrap().vk, 0x26);
+        assert_eq!(parse_hotkey_spec("Up").unwrap().vk, 0x26);
+        assert_eq!(parse_hotkey_spec("ArrowDown").unwrap().vk, 0x28);
+        assert_eq!(parse_hotkey_spec("ArrowLeft").unwrap().vk, 0x25);
+        assert_eq!(parse_hotkey_spec("ArrowRight").unwrap().vk, 0x27);
+        assert_eq!(parse_hotkey_spec("F1").unwrap().vk, 0x70);
+        assert_eq!(parse_hotkey_spec("F24").unwrap().vk, 0x87);
+        assert_eq!(parse_hotkey_spec("F").unwrap().vk, b'F' as i32);
+        assert_eq!(parse_hotkey_spec("F0"), None);
+        assert_eq!(parse_hotkey_spec("F25"), None);
+
+        // Multi-key and malformed inputs must be rejected
+        assert_eq!(parse_hotkey_spec("A+B"), None);
+        assert_eq!(parse_hotkey_spec("Ctrl+A+B"), None);
+        assert_eq!(parse_hotkey_spec("F7+F8"), None);
+        assert_eq!(parse_hotkey_spec("Mouse4+Mouse5"), None);
+        assert_eq!(parse_hotkey_spec("Ctrl"), None);
+        assert_eq!(parse_hotkey_spec("Ctrl+Alt"), None);
+        assert_eq!(parse_hotkey_spec("Ctrl+"), None);
+        assert_eq!(parse_hotkey_spec("+M"), None);
+        assert_eq!(parse_hotkey_spec("Ctrl++M"), None);
+    }
+
+    #[test]
+    fn canonicalize_hotkey_spec_and_tauri_shortcut_str_behave_consistently() {
+        assert_eq!(canonicalize_hotkey_spec("disabled").unwrap(), "disabled");
+        assert_eq!(canonicalize_hotkey_spec("None").unwrap(), "disabled");
+        assert_eq!(canonicalize_hotkey_spec("  ").unwrap(), "disabled");
+
+        assert_eq!(canonicalize_hotkey_spec("ctrl + alt + m").unwrap(), "Ctrl+Alt+M");
+        assert_eq!(
+            canonicalize_hotkey_spec("shift+alt+cmdorctrl+g").unwrap(),
+            "Ctrl+Alt+Shift+G"
+        );
+        assert_eq!(canonicalize_hotkey_spec("mouse4").unwrap(), "Mouse4");
+        assert_eq!(canonicalize_hotkey_spec("XButton2").unwrap(), "Mouse5");
+        assert_eq!(canonicalize_hotkey_spec("MiddleClick").unwrap(), "MouseMiddle");
+        assert_eq!(canonicalize_hotkey_spec("~").unwrap(), "Backquote");
+        assert_eq!(canonicalize_hotkey_spec("`").unwrap(), "Backquote");
+        assert_eq!(canonicalize_hotkey_spec("ArrowUp").unwrap(), "Up");
+        assert_eq!(canonicalize_hotkey_spec("Return").unwrap(), "Enter");
+        assert_eq!(canonicalize_hotkey_spec("Del").unwrap(), "Delete");
+        assert_eq!(canonicalize_hotkey_spec("Ins").unwrap(), "Insert");
+        assert_eq!(canonicalize_hotkey_spec("Ctrl+Esc").unwrap(), "Ctrl+Esc");
+
+        // Bare Esc / Escape and multi-key strings must fail canonicalization
+        assert!(canonicalize_hotkey_spec("Esc").is_err());
+        assert!(canonicalize_hotkey_spec("Escape").is_err());
+        assert!(canonicalize_hotkey_spec("A+B").is_err());
+        assert!(canonicalize_hotkey_spec("Ctrl").is_err());
+
+        // Tauri shortcut string conversion
+        assert_eq!(tauri_shortcut_str("disabled"), None);
+        assert_eq!(tauri_shortcut_str("Mouse4"), None);
+        assert_eq!(tauri_shortcut_str("Alt+Mouse5"), None);
+        assert_eq!(tauri_shortcut_str("MouseMiddle"), None);
+        assert_eq!(tauri_shortcut_str("alt+m").as_deref(), Some("Alt+M"));
+        assert_eq!(tauri_shortcut_str("~").as_deref(), Some("Backquote"));
+        assert_eq!(tauri_shortcut_str("Numpad1").as_deref(), Some("Numpad1"));
+        assert_eq!(tauri_shortcut_str("ArrowLeft").as_deref(), Some("Left"));
+    }
+
+    #[test]
+    fn async_window_pos_applies_only_to_external_process_windows() {
+        assert!(!should_use_async_window_pos(0, 1234));
+        assert!(!should_use_async_window_pos(1234, 1234));
+        assert!(should_use_async_window_pos(5678, 1234));
+    }
+
+    #[test]
+    fn parse_wait_pid_arg_handles_separated_equals_and_invalid_inputs() {
+        assert_eq!(parse_wait_pid_arg(["app.exe", "--wait-pid", "12345"]), Some(12345));
+        assert_eq!(parse_wait_pid_arg(["app.exe", "--wait-pid=67890"]), Some(67890));
+        assert_eq!(
+            parse_wait_pid_arg(["app.exe", "--flag", "--wait-pid", "42", "--other"]),
+            Some(42)
+        );
+        assert_eq!(parse_wait_pid_arg(["app.exe", "--wait-pid= 99 "]), Some(99));
+        assert_eq!(parse_wait_pid_arg(["app.exe", "--wait-pid"]), None);
+        assert_eq!(parse_wait_pid_arg(["app.exe", "--wait-pid", "0"]), None);
+        assert_eq!(parse_wait_pid_arg(["app.exe", "--wait-pid=0"]), None);
+        assert_eq!(parse_wait_pid_arg(["app.exe", "--wait-pid=abc"]), None);
+        assert_eq!(parse_wait_pid_arg(["app.exe", "--wait-pid=-5"]), None);
+        assert_eq!(parse_wait_pid_arg(["app.exe", "--unrelated=123"]), None);
+        let empty: [&str; 0] = [];
+        assert_eq!(parse_wait_pid_arg(empty), None);
+    }
+
+    #[test]
+    fn is_companion_window_title_matches_app_and_rejects_explorer_folder_titles() {
+        assert!(is_companion_window_title("星原探索地图 · Starbond Atlas"));
+        assert!(is_companion_window_title("星原探索地图 3.1.3 · 悬浮辅助地图"));
+        assert!(is_companion_window_title("Starbond Atlas"));
+        assert!(!is_companion_window_title("星原探索地图-3.1.2-Windows-x64"));
+        assert!(!is_companion_window_title("星原探索地图-3.1.3-Windows-x64"));
+        assert!(!is_companion_window_title("星原探索地图"));
+        assert!(!is_companion_window_title(""));
     }
 }

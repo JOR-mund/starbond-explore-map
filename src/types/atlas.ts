@@ -1,3 +1,15 @@
+import type {
+  OverlayOverviewArea,
+  OverlayOverviewTeleport,
+  OverlayRoutePayload,
+  OverlayRouteQuickItem,
+  OverlayTeleportHint,
+} from './routes';
+import type { ShinySightingEvent } from './shiny';
+
+export * from './routes';
+export * from './shiny';
+
 export type WikiFeature =
   | 'None'
   | 'ChipoPuzzle'
@@ -179,7 +191,8 @@ export interface ScanRunSummary {
 
 export type RecognitionState = 'ready' | 'missing' | 'unavailable';
 export type DesktopMode = 'standalone' | 'overlay' | 'snap_dock';
-export type NavSection = 'explore' | 'chipo' | 'favorites' | 'scanner';
+export type NavSection = 'explore' | 'chipo' | 'routes' | 'favorites' | 'scanner';
+export type ResolutionTier = 'compact720' | 'standard1080' | 'high_res';
 
 export interface TrackingTelemetry {
   connected: boolean;
@@ -197,6 +210,9 @@ export interface TrackingTelemetry {
   activeAnchorName: string | null;
   activeAccountHash: string | null;
   accountVerified: boolean;
+  clientWidth?: number | null;
+  clientHeight?: number | null;
+  resolutionTier?: ResolutionTier | null;
 }
 
 export interface DockLayoutState {
@@ -205,6 +221,44 @@ export interface DockLayoutState {
   topHeight: number;
   gameWidth: number;
   gameHeight: number;
+}
+
+export interface ElevationStatus {
+  appElevated: boolean;
+  gameRunning: boolean;
+  gameElevated: boolean | null;
+  needsElevation: boolean;
+}
+
+export interface BackupExportSummary {
+  filePath: string;
+  accountsCount: number;
+  pointsCount: number;
+  chiposCount: number;
+  scanRunsCount: number;
+}
+
+export interface BackupRestoreSummary {
+  accountsCount: number;
+  pointsCount: number;
+  chiposCount: number;
+  scanRunsCount: number;
+  restoredAccountHash: string;
+}
+
+export type ResetProgressScope = 'points_only' | 'chipo_only' | 'all';
+
+export interface ResetProgressSummary {
+  scope: ResetProgressScope;
+  clearedPoints: number;
+  clearedChipos: number;
+  clearedScanRuns: number;
+}
+
+export interface HotkeyBindings {
+  guideHotkey: string;
+  toggleHotkey: string;
+  stopHotkey: string;
 }
 
 export interface BootstrapPayload {
@@ -216,9 +270,12 @@ export interface BootstrapPayload {
   ocrState: RecognitionState;
   desktopMode: DesktopMode;
   dockLayout?: DockLayoutState;
+  elevation?: ElevationStatus;
   scanRuns: ScanRunSummary[];
   telemetry: TrackingTelemetry;
   guideHotkey: string;
+  toggleHotkey?: string;
+  stopHotkey?: string;
   theme: 'dark' | 'light';
   assetsRoot?: string;
 }
@@ -265,18 +322,92 @@ export interface AutomationProgressEvent {
   runId: string | null;
 }
 
+export interface OverlayMapMarker {
+  id: string;
+  x: number;
+  y: number;
+  color: string;
+  kind: string;
+  isTarget: boolean;
+  isConditional?: boolean;
+  isAerial?: boolean;
+}
+
+export interface OverlayChipoQuickItem {
+  id: string;
+  name: string;
+  number: string;
+  portrait: PortraitRect | null;
+  remaining: number | null;
+  goal: number;
+  hasSpawnsInCurrentMap: boolean;
+  isFavorite: boolean;
+}
+
+export type OverlayAction =
+  | { type: 'switch_explore' }
+  | { type: 'switch_route' }
+  | { type: 'toggle_encounter_kind'; kind: EncounterKind }
+  | { type: 'toggle_only_aerial' }
+  | { type: 'select_chipo'; speciesId: string }
+  | { type: 'select_route'; routeId: string }
+  | { type: 'step_route_segment'; delta: number }
+  | { type: 'relocate' }
+  | { type: 'start_catalog_scan' }
+  | { type: 'start_read_account' }
+  | { type: 'stop_automation' }
+  | { type: 'toggle_main_window' }
+  | { type: 'switch_desktop_mode'; mode: DesktopMode }
+  | { type: 'toggle_shiny_radar' }
+  | { type: 'toggle_shiny_sound' };
+
 export interface OverlayHudPayload {
+  mapId: string;
   mapName: string;
+  mapWidth: number;
+  mapHeight: number;
+  overviewImage: string | null;
+  tileGrid: TileGridDef | null;
+  tileBaseUrl: string | null;
   areaName: string | null;
   trackingFresh: boolean;
   statusText: string;
+  playerX: number | null;
+  playerY: number | null;
+  playerHeading: number | null;
+  targetX: number | null;
+  targetY: number | null;
   targetName: string | null;
   targetCategory: string | null;
   targetDistance: number | null;
   targetLandmark: string | null;
   targetSceneImage: string | null;
   hotkeyLabel: string;
+  toggleHotkeyLabel?: string;
   toastMessage: string | null;
+  markers: OverlayMapMarker[];
+  remainingCount: number;
+  interactive: boolean;
+  zoom: number;
+  mode: 'explore' | 'chipo' | 'route';
+  enabledKinds: EncounterKind[];
+  onlyAerial: boolean;
+  chipoSpeciesId: string | null;
+  chipoName: string | null;
+  chipoPortrait: PortraitRect | null;
+  chipoPortraitSheet: string | null;
+  chipoStarbondLabel: string | null;
+  chipoQuickList: OverlayChipoQuickItem[];
+  automationRunning: boolean;
+  automationStage: string | null;
+  activeRoute?: OverlayRoutePayload | null;
+  teleportHint?: OverlayTeleportHint | null;
+  routeQuickList?: OverlayRouteQuickItem[];
+  overviewAreas?: OverlayOverviewArea[];
+  overviewTeleports?: OverlayOverviewTeleport[];
+  activeShiny?: ShinySightingEvent | null;
+  shinyRadarEnabled?: boolean;
+  shinySoundEnabled?: boolean;
 }
 
 export interface CalibrationLandmark {

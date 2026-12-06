@@ -13,10 +13,12 @@ import {
   RotateCcw,
   Sparkles,
 } from 'lucide-react';
+import { TeleportGuidanceBadge } from '@/components/workstation/TeleportGuidanceBadge';
+import { formatHotkeyDisplay, isHotkeyEnabled } from '@/lib/hotkeys';
 import { isTauriRuntime, resolveLocalFileSrc } from '@/lib/ipc';
 import {
+  findAreaById,
   isPointCompleted,
-  resolveActiveArea,
   useAtlasStore,
 } from '@/stores/atlasStore';
 import {
@@ -26,6 +28,7 @@ import {
   pointInArea,
   type EncounterKind,
   type MapPoint,
+  type OverlayTeleportHint,
 } from '@/types/atlas';
 
 const KIND_ORDER: EncounterKind[] = [
@@ -37,15 +40,26 @@ const KIND_ORDER: EncounterKind[] = [
   'Reading',
 ];
 
-export const ExploreRibbon: React.FC<{
+const ExploreRibbonImpl: React.FC<{
   guidedTarget: MapPoint | null;
   inspectedPoint: MapPoint | null;
-}> = ({ guidedTarget, inspectedPoint }) => {
+  teleportHint?: OverlayTeleportHint | null;
+  onLocateTeleport?: () => void;
+}> = ({ guidedTarget, inspectedPoint, teleportHint = null, onLocateTeleport }) => {
   const dataset = useAtlasStore((s) => s.dataset);
   const pointProgress = useAtlasStore((s) => s.pointProgress);
   const customImages = useAtlasStore((s) => s.customImages);
-  const selectedAreaMode = useAtlasStore((s) => s.selectedAreaMode);
-  const telemetry = useAtlasStore((s) => s.telemetry);
+  const activeAreaId = useAtlasStore((s) => s.activeAreaId);
+  const teleBucketX = useAtlasStore((s) => {
+    if (!s.dataset || s.telemetry.mapId !== s.dataset.map.id) return null;
+    const x = s.telemetry.x;
+    return x != null && Number.isFinite(x) ? Math.round(x / 16) : null;
+  });
+  const teleBucketY = useAtlasStore((s) => {
+    if (!s.dataset || s.telemetry.mapId !== s.dataset.map.id) return null;
+    const y = s.telemetry.y;
+    return y != null && Number.isFinite(y) ? Math.round(y / 16) : null;
+  });
   const enabledKinds = useAtlasStore((s) => s.enabledKinds);
   const toggleEncounterKind = useAtlasStore((s) => s.toggleEncounterKind);
   const guideNearest = useAtlasStore((s) => s.guideNearest);
@@ -68,11 +82,12 @@ export const ExploreRibbon: React.FC<{
   const pushToast = useAtlasStore((s) => s.pushToast);
 
   const activeArea = useMemo(
-    () => resolveActiveArea(dataset, selectedAreaMode, telemetry),
-    [dataset, selectedAreaMode, telemetry],
+    () => findAreaById(dataset, activeAreaId),
+    [dataset, activeAreaId],
   );
 
-  const scopedStats = useMemo(() => {
+  // Full-table encounter count & filtering has ZERO telemetry dependencies
+  const baseScopedStats = useMemo(() => {
     const counts: Record<EncounterKind, { done: number; total: number }> = {
       ChipoPuzzle: { done: 0, total: 0 },
       ExplorationChallenge: { done: 0, total: 0 },
@@ -81,8 +96,8 @@ export const ExploreRibbon: React.FC<{
       FixedChest: { done: 0, total: 0 },
       Reading: { done: 0, total: 0 },
     };
-    const unfinishedList: MapPoint[] = [];
-    if (!dataset) return { counts, totalDone: 0, totalAll: 0, unfinishedList };
+    const unfinishedRaw: MapPoint[] = [];
+    if (!dataset) return { counts, totalDone: 0, totalAll: 0, unfinishedRaw };
 
     for (const p of dataset.points) {
       const kind = pointEncounterKind(p);
@@ -98,16 +113,8 @@ export const ExploreRibbon: React.FC<{
       if (isPointCompleted(p, pointProgress)) {
         counts[kind].done++;
       } else if (enabledKinds[kind] && (!onlyAerial || pointProgress[p.id]?.isAerial)) {
-        unfinishedList.push(p);
+        unfinishedRaw.push(p);
       }
-    }
-
-    if (telemetry.x != null && telemetry.y != null) {
-      const px = telemetry.x;
-      const py = telemetry.y;
-      unfinishedList.sort(
-        (a, b) => Math.hypot(a.x - px, a.y - py) - Math.hypot(b.x - px, b.y - py),
-      );
     }
 
     let totalDone = 0;
@@ -116,8 +123,29 @@ export const ExploreRibbon: React.FC<{
       totalDone += counts[k].done;
       totalAll += counts[k].total;
     }
-    return { counts, totalDone, totalAll, unfinishedList };
-  }, [dataset, activeArea, pointProgress, enabledKinds, onlyAerial, telemetry.x, telemetry.y]);
+    return { counts, totalDone, totalAll, unfinishedRaw };
+  }, [dataset, activeArea, pointProgress, enabledKinds, onlyAerial]);
+
+  // Distance sort only re-runs when crossing a 16-world-unit (~4-5m) bucket, eliminating 90ms sort churn
+  const unfinishedList = useMemo(() => {
+    if (teleBucketX == null || teleBucketY == null) {
+      return baseScopedStats.unfinishedRaw;
+    }
+    const px = teleBucketX * 16;
+    const py = teleBucketY * 16;
+    return [...baseScopedStats.unfinishedRaw].sort((a, b) => {
+      const da = (a.x - px) * (a.x - px) + (a.y - py) * (a.y - py);
+      const db = (b.x - px) * (b.x - px) + (b.y - py) * (b.y - py);
+      return da - db;
+    });
+  }, [baseScopedStats.unfinishedRaw, teleBucketX, teleBucketY]);
+
+  const scopedStats = {
+    counts: baseScopedStats.counts,
+    totalDone: baseScopedStats.totalDone,
+    totalAll: baseScopedStats.totalAll,
+    unfinishedList,
+  };
 
   const pct =
     scopedStats.totalAll > 0
@@ -221,7 +249,7 @@ export const ExploreRibbon: React.FC<{
               {aerialPickMode ? '完成标注' : '标空中'}
             </button>
             <button
-              onClick={() => void undoPoint(false)}
+              onClick={() => void undoPoint()}
               className="h-7 px-2 rounded-lg text-[11px] font-medium astral-subtle flex items-center gap-1 cursor-pointer"
             >
               <RotateCcw className="w-3 h-3" />
@@ -400,12 +428,25 @@ export const ExploreRibbon: React.FC<{
                 {target?.name ?? '待选择目标'}
               </span>
             </div>
-            <p className="mt-1 text-[11px] text-[var(--text-secondary)] leading-snug line-clamp-3">
+            <p
+              className={`mt-1 text-[11px] text-[var(--text-secondary)] leading-snug ${
+                teleportHint ? 'line-clamp-2' : 'line-clamp-3'
+              }`}
+            >
               {target?.landmark ??
                 (target
                   ? `坐标 (${Math.round(target.x)}, ${Math.round(target.y)})`
                   : '开启定位或点击地图点位可立即查看现场实景与地标指引')}
             </p>
+            {teleportHint && (
+              <div className="mt-1">
+                <TeleportGuidanceBadge
+                  compact
+                  hint={teleportHint}
+                  onLocate={onLocateTeleport}
+                />
+              </div>
+            )}
           </div>
 
           {target && (
@@ -416,7 +457,7 @@ export const ExploreRibbon: React.FC<{
                   className="w-full h-7 rounded-lg bg-gradient-to-r from-sky-500 to-teal-400 hover:from-sky-400 hover:to-teal-300 text-slate-950 font-bold text-[11px] flex items-center justify-center gap-1 shadow-sm cursor-pointer"
                 >
                   <CheckCircle2 className="w-3.5 h-3.5" />
-                  完成{guideHotkey && guideHotkey !== 'disabled' ? ` (${guideHotkey})` : ''}
+                  完成{isHotkeyEnabled(guideHotkey) ? ` (${formatHotkeyDisplay(guideHotkey)})` : ''}
                 </button>
               )}
               <div className="grid grid-cols-3 gap-1">
@@ -452,3 +493,5 @@ export const ExploreRibbon: React.FC<{
     </div>
   );
 };
+
+export const ExploreRibbon = React.memo(ExploreRibbonImpl);

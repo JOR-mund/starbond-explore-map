@@ -5,7 +5,7 @@
   :root {
     --bg-canvas: #e6eef7;
     --surface-chrome: rgba(250, 252, 255, 0.92);
-    --glass-primary: rgba(252, 254, 255, 0.88);
+    --glass-primary: rgba(252, 254, 255, 0.95);
     --glass-card: rgba(255, 255, 255, 0.84);
     --glass-card-hover: rgba(255, 255, 255, 0.98);
     --surface-subtle: rgba(15, 23, 42, 0.055);
@@ -28,7 +28,7 @@
   .dark {
     --bg-canvas: #0b101b;
     --surface-chrome: rgba(13, 20, 34, 0.92);
-    --glass-primary: rgba(13, 20, 34, 0.84);
+    --glass-primary: rgba(13, 20, 34, 0.93);
     --glass-card: rgba(22, 33, 52, 0.76);
     --glass-card-hover: rgba(31, 46, 72, 0.9);
     --surface-subtle: rgba(30, 41, 59, 0.65);
@@ -72,15 +72,11 @@
 
 .astral-chrome {
   background: var(--surface-chrome);
-  backdrop-filter: blur(20px) saturate(160%);
-  -webkit-backdrop-filter: blur(20px) saturate(160%);
   border-color: var(--border-subtle);
 }
 
 .astral-glass {
   background: var(--glass-primary);
-  backdrop-filter: blur(20px) saturate(160%);
-  -webkit-backdrop-filter: blur(20px) saturate(160%);
   border: 1px solid var(--border-subtle);
   box-shadow: var(--glass-shadow);
 }

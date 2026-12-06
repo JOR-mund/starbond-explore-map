@@ -2,6 +2,13 @@ use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use thiserror::Error;
 
+pub mod resolution;
+pub use resolution::*;
+pub mod routes;
+pub use routes::*;
+pub mod shiny;
+pub use shiny::*;
+
 pub const PACKAGE_VERSION: &str = "3217420";
 pub const REWARD_GOAL: i32 = 5;
 pub const LANDING_PREFIX: &str = "world_borthpos.json:";
@@ -80,7 +87,7 @@ pub struct MapDefinition {
 
 impl MapDefinition {
     pub fn units_per_tile(zoom: i32) -> f64 {
-        256.0 * 2.0_f64.powi(7 - zoom)
+        256.0 * 2.0_f64.powi(7i32.saturating_sub(zoom).clamp(-64, 64))
     }
 
     pub fn inside(&self, x: f64, y: f64) -> bool {
@@ -428,12 +435,13 @@ pub fn resolve_effective_progress(
     account_verified: bool,
 ) -> EffectiveChipoProgress {
     let goal = species.reward_goal;
+    let max_goal = goal.max(0);
     let is_favorite = stored.map(|s| s.is_favorite).unwrap_or(false);
     let mut breakdown = Vec::new();
 
     if let Some(s) = stored {
         if let Some(live_rem) = s.live_remaining {
-            let caught = (goal - live_rem).clamp(0, goal);
+            let caught = goal.saturating_sub(live_rem).clamp(0, max_goal);
             breakdown.push(ProgressBreakdownItem {
                 source: ProgressSource::LiveReward,
                 label: if account_verified {
@@ -445,7 +453,7 @@ pub fn resolve_effective_progress(
             });
         }
         if let Some(manual) = s.manual_caught {
-            let rem = (goal - manual).clamp(0, goal);
+            let rem = goal.saturating_sub(manual).clamp(0, max_goal);
             breakdown.push(ProgressBreakdownItem {
                 source: ProgressSource::ManualOverride,
                 label: "手动修正".into(),
@@ -464,7 +472,10 @@ pub fn resolve_effective_progress(
                 (StarbondStatus::NoReward, _) => "无星结奖励".into(),
                 (StarbondStatus::Completed, _) => format!("已领完 · {goal}/{goal}"),
                 (StarbondStatus::Remaining, Some(r)) => {
-                    format!("已计 {}/{goal} · 剩 {r} 次", (goal - r).clamp(0, goal))
+                    format!(
+                        "已计 {}/{goal} · 剩 {r} 次",
+                        goal.saturating_sub(r).clamp(0, max_goal)
+                    )
                 }
                 _ => "进度未知".into(),
             };
@@ -483,17 +494,20 @@ pub fn resolve_effective_progress(
             (Some(_), _, None) => true,
             _ => false,
         };
-        if goal > 0 && live_fresher_than_scan {
-            let rem = s.live_remaining.unwrap().clamp(0, goal);
+        if let Some(live_rem) = s
+            .live_remaining
+            .filter(|_| goal > 0 && live_fresher_than_scan)
+        {
+            let rem = live_rem.clamp(0, max_goal);
             let st = if rem == 0 {
                 StarbondStatus::Completed
             } else {
                 StarbondStatus::Remaining
             };
             (st, Some(rem), ProgressSource::LiveReward)
-        } else if goal > 0 && s.manual_caught.is_some() {
-            let caught = s.manual_caught.unwrap().clamp(0, goal);
-            let rem = goal - caught;
+        } else if let Some(manual) = s.manual_caught.filter(|_| goal > 0) {
+            let caught = manual.clamp(0, max_goal);
+            let rem = goal.saturating_sub(caught);
             let st = if rem == 0 {
                 StarbondStatus::Completed
             } else {
@@ -515,7 +529,9 @@ pub fn resolve_effective_progress(
 
     let caught = match (status, remaining) {
         (StarbondStatus::Completed, _) if goal > 0 => Some(goal),
-        (StarbondStatus::Remaining, Some(r)) if goal > 0 => Some((goal - r).clamp(0, goal)),
+        (StarbondStatus::Remaining, Some(r)) if goal > 0 => {
+            Some(goal.saturating_sub(r).clamp(0, max_goal))
+        }
         _ => None,
     };
 
@@ -665,6 +681,12 @@ pub struct TrackingTelemetry {
     pub active_anchor_name: Option<String>,
     pub active_account_hash: Option<String>,
     pub account_verified: bool,
+    #[serde(default)]
+    pub client_width: Option<i32>,
+    #[serde(default)]
+    pub client_height: Option<i32>,
+    #[serde(default)]
+    pub resolution_tier: Option<ResolutionTier>,
 }
 
 impl Default for TrackingTelemetry {
@@ -685,6 +707,9 @@ impl Default for TrackingTelemetry {
             active_anchor_name: None,
             active_account_hash: None,
             account_verified: false,
+            client_width: None,
+            client_height: None,
+            resolution_tier: None,
         }
     }
 }
@@ -763,5 +788,91 @@ mod tests {
         let eff = resolve_effective_progress(&sp, None, false);
         assert_eq!(eff.status, StarbondStatus::NoReward);
         assert!(!eff.needs_starbonds);
+    }
+
+    #[test]
+    fn tracking_telemetry_defaults_and_serde_backward_compatibility() {
+        let def = TrackingTelemetry::default();
+        assert_eq!(def.client_width, None);
+        assert_eq!(def.client_height, None);
+        assert_eq!(def.resolution_tier, None);
+
+        let legacy_json = r#"{
+            "connected": true,
+            "gameStatus": "已连接",
+            "trackingActive": true,
+            "isFresh": true,
+            "isLoadingScreen": false,
+            "mapId": "tc-100000",
+            "x": 100.0,
+            "y": 200.0,
+            "heading": 45.0,
+            "miniScale": 1.0,
+            "matchScore": 0.9,
+            "statusText": "定位中",
+            "activeAnchorName": null,
+            "activeAccountHash": null,
+            "accountVerified": false
+        }"#;
+        let parsed: TrackingTelemetry = serde_json::from_str(legacy_json).unwrap();
+        assert_eq!(parsed.client_width, None);
+        assert_eq!(parsed.client_height, None);
+        assert_eq!(parsed.resolution_tier, None);
+
+        let populated = TrackingTelemetry {
+            client_width: Some(1280),
+            client_height: Some(720),
+            resolution_tier: Some(ResolutionTier::Compact720),
+            ..parsed
+        };
+        let val = serde_json::to_value(&populated).unwrap();
+        assert_eq!(val["clientWidth"], 1280);
+        assert_eq!(val["clientHeight"], 720);
+        assert_eq!(val["resolutionTier"], "compact720");
+    }
+
+    #[test]
+    fn resolve_effective_progress_handles_negative_goal_and_extreme_values_without_panic() {
+        let neg_sp = sample_species(-5);
+        let extreme_row = StoredChipoProgress {
+            species_id: neg_sp.id.clone(),
+            scan_status: Some(StarbondStatus::Remaining),
+            scan_remaining: Some(i32::MIN),
+            scan_updated_at: Some(100),
+            live_remaining: Some(i32::MIN),
+            live_updated_at: Some(200),
+            manual_caught: Some(i32::MIN),
+            is_favorite: false,
+        };
+        let eff_neg = resolve_effective_progress(&neg_sp, Some(&extreme_row), true);
+        assert_eq!(eff_neg.goal, -5);
+        assert!(!eff_neg.needs_starbonds);
+        assert_eq!(eff_neg.breakdown.len(), 3);
+
+        let pos_sp = sample_species(5);
+        let eff_pos_live = resolve_effective_progress(&pos_sp, Some(&extreme_row), true);
+        assert_eq!(eff_pos_live.source, ProgressSource::LiveReward);
+        assert_eq!(eff_pos_live.remaining, Some(0));
+        assert_eq!(eff_pos_live.caught, Some(5));
+
+        let scan_only = StoredChipoProgress {
+            live_remaining: None,
+            manual_caught: None,
+            ..extreme_row
+        };
+        let eff_scan = resolve_effective_progress(&pos_sp, Some(&scan_only), true);
+        assert_eq!(eff_scan.source, ProgressSource::CatalogScan);
+        assert_eq!(eff_scan.caught, Some(5));
+    }
+
+    #[test]
+    fn units_per_tile_is_finite_and_positive_at_extreme_zooms() {
+        assert_eq!(MapDefinition::units_per_tile(7), 256.0);
+        assert_eq!(MapDefinition::units_per_tile(4), 2048.0);
+
+        let min_zoom = MapDefinition::units_per_tile(i32::MIN);
+        let max_zoom = MapDefinition::units_per_tile(i32::MAX);
+        assert!(min_zoom.is_finite() && min_zoom > 0.0);
+        assert!(max_zoom.is_finite() && max_zoom > 0.0);
     }
 }
